@@ -51,15 +51,27 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
     const bootstrap = await call('GET', undefined, '/api/bootstrap');
     assert.equal(bootstrap.status, 200, JSON.stringify(bootstrap.body));
     assert.deepEqual(bootstrap.body.data.contribs.filter(item => created.includes(item.id)).map(item => item.mode), ['CASH', 'MOBILE_MONEY', 'MOBILE_MONEY']);
-    const patched = await call('PATCH', { amount: '13.00', contribution_mode: 'CASH', momo_transaction_id: 'stale-value' }, `/api/contributions/${created[1]}`);
-    assert.equal(patched.status, 200, JSON.stringify(patched.body));
-    const [updated] = await connection.execute('SELECT contribution_mode,momo_network,momo_phone,momo_transaction_id FROM contributions WHERE id=?', [created[1]]);
-    assert.deepEqual([updated[0].contribution_mode, updated[0].momo_network, updated[0].momo_phone, updated[0].momo_transaction_id], ['CASH', null, null, null]);
+    const bypass = await call('PATCH', { amount: '13.00', contribution_mode: 'CASH' }, `/api/contributions/${created[1]}`);
+    assert.equal(bypass.status, 403, JSON.stringify(bypass.body));
+    const deniedRole = await call('POST', { actor_role: 'admin', error_description: 'wrong amount', correction_type: 'AMOUNT', correction_note: 'test', amount: '13.00' }, `/api/contributions/${created[1]}/corrections`);
+    assert.equal(deniedRole.status, 403, JSON.stringify(deniedRole.body));
+    const corrected = await call('POST', { actor_role: 'owner', member_id: memberId, amount: '13.00', date: '2026-01-06', note: 'Corrected in integration test', contribution_mode: 'CASH', error_description: 'Recorded amount and mode were wrong', correction_type: 'PAYMENT_DETAILS', correction_note: 'Verified against payment receipt' }, `/api/contributions/${created[1]}/corrections`);
+    assert.equal(corrected.status, 200, JSON.stringify(corrected.body));
+    const deleted = await call('DELETE', undefined, `/api/contributions/${created[0]}`);
+    assert.equal(deleted.status, 403, JSON.stringify(deleted.body));
+    assert.equal(deleted.body.error, 'Contribution records cannot be deleted; use Make corrections instead.');
+    const [updated] = await connection.execute('SELECT amount,contribution_mode,momo_network,momo_phone,momo_transaction_id,last_corrected_by_role FROM contributions WHERE id=?', [created[1]]);
+    assert.deepEqual([updated[0].amount, updated[0].contribution_mode, updated[0].momo_network, updated[0].momo_phone, updated[0].momo_transaction_id, updated[0].last_corrected_by_role], ['13.00', 'CASH', null, null, null, 'owner']);
+    const [audit] = await connection.execute('SELECT error_description,correction_type,correction_note,actor_role,actor_id FROM contribution_corrections WHERE contribution_id=?', [created[1]]);
+    assert.equal(audit.length, 1);
+    assert.deepEqual([audit[0].error_description, audit[0].correction_type, audit[0].correction_note, audit[0].actor_role, audit[0].actor_id], ['Recorded amount and mode were wrong', 'PAYMENT_DETAILS', 'Verified against payment receipt', 'owner', 'owner']);
     const listed = await call('GET');
     assert.equal(listed.status, 200);
     assert.equal(listed.body.items.filter(item => created.includes(item.id)).length, 3);
   } finally {
     if (connection) {
+      await connection.execute('DELETE FROM contribution_corrections WHERE contribution_id IN (SELECT id FROM contributions WHERE member_id=?)', [memberId]).catch(() => {});
+      await connection.execute('DELETE FROM contribution_record_guards WHERE contribution_id IN (SELECT id FROM contributions WHERE member_id=?)', [memberId]).catch(() => {});
       await connection.execute('DELETE FROM contributions WHERE member_id=?', [memberId]).catch(() => {});
       await connection.execute('DELETE FROM members WHERE id=?', [memberId]).catch(() => {});
       connection.release();

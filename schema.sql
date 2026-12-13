@@ -42,12 +42,16 @@ CREATE TABLE IF NOT EXISTS contributions (
   amount DECIMAL(12,2) NOT NULL, contribution_date DATE NOT NULL,
   contribution_mode ENUM('CASH','MOBILE_MONEY') NOT NULL DEFAULT 'CASH',
   momo_network ENUM('MTN','TELECEL') NULL, momo_phone VARCHAR(20) NULL, momo_transaction_id VARCHAR(120) NULL,
+  archived_at TIMESTAMP NULL DEFAULT NULL,
+  last_corrected_at TIMESTAMP NULL DEFAULT NULL, last_corrected_by_user_id VARCHAR(64) NULL,
+  last_corrected_by_name VARCHAR(160) NULL, last_corrected_by_role ENUM('owner','admin','assistant') NULL,
   note VARCHAR(500) NOT NULL DEFAULT '', is_demo TINYINT(1) NOT NULL DEFAULT 0,
   created_by_user_id VARCHAR(64) NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id), KEY idx_contributions_member_date (member_id,contribution_date),
-  KEY idx_contributions_date (contribution_date), CONSTRAINT chk_contributions_amount CHECK (amount>0),
+  KEY idx_contributions_date (contribution_date), KEY idx_contributions_archive_date (archived_at,contribution_date),
+  CONSTRAINT chk_contributions_amount CHECK (amount>0),
   CONSTRAINT fk_contributions_member FOREIGN KEY (member_id) REFERENCES members(id),
   CONSTRAINT fk_contributions_user FOREIGN KEY (created_by_user_id) REFERENCES app_users(id)
 ) ENGINE=InnoDB;
@@ -55,6 +59,31 @@ ALTER TABLE contributions ADD COLUMN IF NOT EXISTS contribution_mode ENUM('CASH'
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS momo_network ENUM('MTN','TELECEL') NULL;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS momo_phone VARCHAR(20) NULL;
 ALTER TABLE contributions ADD COLUMN IF NOT EXISTS momo_transaction_id VARCHAR(120) NULL;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP NULL DEFAULT NULL;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS last_corrected_at TIMESTAMP NULL DEFAULT NULL;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS last_corrected_by_user_id VARCHAR(64) NULL;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS last_corrected_by_name VARCHAR(160) NULL;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS last_corrected_by_role ENUM('owner','admin','assistant') NULL;
+
+CREATE TABLE IF NOT EXISTS contribution_record_guards (
+  contribution_id VARCHAR(64) NOT NULL,
+  protected_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (contribution_id),
+  CONSTRAINT fk_contribution_guard_record FOREIGN KEY (contribution_id) REFERENCES contributions(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+INSERT IGNORE INTO contribution_record_guards(contribution_id) SELECT id FROM contributions;
+
+CREATE TABLE IF NOT EXISTS contribution_corrections (
+  id VARCHAR(64) NOT NULL, contribution_id VARCHAR(64) NOT NULL,
+  previous_values JSON NOT NULL, corrected_values JSON NOT NULL,
+  error_description VARCHAR(1000) NOT NULL, correction_type VARCHAR(80) NOT NULL,
+  correction_note VARCHAR(1000) NOT NULL,
+  actor_role ENUM('owner','admin','assistant') NOT NULL,
+  actor_name VARCHAR(160) NOT NULL, actor_id VARCHAR(64) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_contribution_corrections_record (contribution_id,created_at),
+  CONSTRAINT fk_contribution_corrections_record FOREIGN KEY (contribution_id) REFERENCES contributions(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS loans (
   id VARCHAR(64) NOT NULL, member_id VARCHAR(64) NOT NULL,
