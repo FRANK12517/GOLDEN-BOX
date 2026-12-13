@@ -35,6 +35,7 @@ function normalizeApiPath(pathname) {
   return path;
 }
 function routeSegments(req) {
+  if(req.apiPath!==undefined)return decodePathSegments(req.apiPath,false);
   const parsed=new URL(req.url||'/', 'https://vercel.invalid'),pathname=parsed.pathname;
   const normalized=normalizeApiPath(pathname);
   const placeholder=/(?:^|\/)\[\.\.\.path\](?:\.js)?$/i.test(normalized);

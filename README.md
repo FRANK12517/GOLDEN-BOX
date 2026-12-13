@@ -24,7 +24,7 @@ Make sure the TiDB Cloud public endpoint is enabled and its network access list 
 
 Alternatively, set `DATABASE_URL` to the TiDB connection URI with database path `/golden_box`; the pool still enforces TLS 1.2 or newer and certificate verification. Do not set both forms unless you intend `DATABASE_URL` to take precedence. Never add these values to HTML, checked-in files, or `NEXT_PUBLIC_*` variables.
 
-Deploy the repository as a Vercel project with the repository root as the project root. Install dependencies with `npm install`; Vercel runs `api/[...path].js` as the serverless API handler. The service worker keeps `/api/*` out of its static cache.
+Deploy the repository as a Vercel project with the repository root as the project root. Install dependencies with `npm install`; `vercel.json` rewrites `/api/*` requests to the concrete `api/router.js` serverless function, which forwards the original route to `api/[...path].js`. This explicit function entry keeps authentication and all existing route authorization in the shared backend handler. The service worker keeps `/api/*` out of its static cache.
 
 ## 3. Initialize and check the service
 
