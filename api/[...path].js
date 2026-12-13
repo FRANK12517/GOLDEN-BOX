@@ -33,7 +33,7 @@ const APP_INFO = Object.freeze({
   ],
   motto: '"I can do all things through Christ which strengtheneth me." Philippians 4:13'
 });
-const { db, setSession, clearSession, currentUser, currentRole, requireRole, requireSettingsAccess, hashPassword, verifyPassword, assertSessionConfig } = require('./_lib/auth');
+const { db, setSession, clearSession, currentUser, currentRole, ensureLeadershipAssignments, requireRole, requireSettingsAccess, hashPassword, verifyPassword, assertSessionConfig } = require('./_lib/auth');
 const { contributionPaymentFields, contributionMetadataColumns, hasContributionMetadata, contributionSelectFields } = require('./_lib/contributions');
 const { isCurrentAdministrator, requireCurrentAdministrator, assertRoleHoldersDiffer } = require('./_lib/role-management');
 const WRITERS = ['owner', 'admin', 'assistant'];
@@ -275,7 +275,8 @@ module.exports = async (req, res) => {
   try {
     const route = routeSegments(req);
     const method = req.method.toUpperCase();
-    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
+    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); await ensureLeadershipAssignments(); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
+    await ensureLeadershipAssignments();
     const user = await currentUser(req);
     if (route[0] === 'auth' && route[1] === 'setup-owner' && method === 'POST') {
       assertSessionConfig();

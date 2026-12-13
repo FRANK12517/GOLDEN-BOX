@@ -21,6 +21,8 @@ test('Settings is editable by owner, Administrator and Assistant Administrator o
   assert.deepEqual(SETTINGS_ROLES, ['owner', 'admin', 'assistant']);
   for (const role of SETTINGS_ROLES) assert.doesNotThrow(() => requireSettingsAccess({ id: role, role }));
   assert.throws(() => requireSettingsAccess({ id: 'registered-member', role: 'member' }), error => error.status === 403);
+  assert.doesNotThrow(() => requireSettingsAccess({ id: 'assistant-holder', role: 'assistant' }));
+  assert.throws(() => requireCurrentAdministrator({ id: 'assistant-holder', role: 'assistant' }, 'admin-holder'), error => error.status === 403 && error.message === REASSIGN_ADMIN_ERROR);
 });
 
 test('request-time role resolution promotes current holders and immediately demotes stale sessions', async () => {
@@ -30,6 +32,10 @@ test('request-time role resolution promotes current holders and immediately demo
   assert.equal(await currentRole({ id: 'admin-old', role: 'admin' }, executor([['administrator', 'admin-new']])), 'member');
   assert.equal(await currentRole({ id: 'assistant-old', role: 'assistant' }, executor([['assistant_administrator', 'assistant-new']])), 'member');
   assert.equal(await currentRole({ id: 'owner', role: 'owner' }, executor([['administrator', 'admin-new']])), 'member');
+  assert.equal(await currentRole({ id: 'owner', role: 'owner' }, executor([])), 'owner', 'owner falls back to Administrator when assignments are empty');
+  assert.equal(await currentRole({ id: 'owner', role: 'owner' }, executor([['administrator', null]])), 'owner', 'owner falls back when the administrator assignment is null');
+  assert.equal(await currentRole({ id: 'owner', role: 'member' }, executor([['assistant_administrator', 'assistant-new']])), 'owner', 'owner fallback also works when only the assistant row exists');
+  assert.equal(await currentRole({ id: 'owner', role: 'owner' }, executor([['administrator', 'owner']])), 'owner');
   const promotedAdmin = await currentRole({ id: 'admin-new', role: 'member' }, executor([['administrator', 'admin-new']]));
   const promotedAssistant = await currentRole({ id: 'assistant-new', role: 'member' }, executor([['assistant_administrator', 'assistant-new']]));
   assert.doesNotThrow(() => requireRole({ id: 'admin-new', role: promotedAdmin }, ['owner', 'admin', 'assistant']));

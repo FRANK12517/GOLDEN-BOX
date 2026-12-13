@@ -263,12 +263,30 @@ VALUES ('owner',NULL,'FRANK ABBAN','owner',NULL,'owner',1,1);
 UPDATE app_users SET display_name='FRANK ABBAN',staff_id='867615' WHERE id='owner';
 INSERT IGNORE INTO leadership_assignments(role_type,app_user_id)
 SELECT 'administrator',JSON_UNQUOTE(setting_value) FROM app_settings
-WHERE setting_key='administrator_user_id' AND JSON_TYPE(setting_value)='STRING';
+WHERE setting_key='administrator_user_id' AND JSON_TYPE(setting_value)='STRING'
+  AND EXISTS (SELECT 1 FROM app_users AS u LEFT JOIN members AS m ON m.id=u.member_id
+              WHERE u.id=JSON_UNQUOTE(app_settings.setting_value) AND u.is_active=1
+                AND (u.id='owner' OR (u.member_id IS NOT NULL AND m.is_active=1)));
 INSERT IGNORE INTO leadership_assignments(role_type,app_user_id)
 SELECT 'assistant_administrator',JSON_UNQUOTE(setting_value) FROM app_settings
-WHERE setting_key='assistant_administrator_user_id' AND JSON_TYPE(setting_value)='STRING';
+WHERE setting_key='assistant_administrator_user_id' AND JSON_TYPE(setting_value)='STRING'
+  AND EXISTS (SELECT 1 FROM app_users AS u JOIN members AS m ON m.id=u.member_id
+              WHERE u.id=JSON_UNQUOTE(app_settings.setting_value) AND u.is_active=1 AND m.is_active=1);
 INSERT IGNORE INTO leadership_assignments(role_type,app_user_id) VALUES
  ('administrator','owner'),('assistant_administrator',NULL);
+UPDATE leadership_assignments AS la
+LEFT JOIN app_users AS u ON u.id=la.app_user_id
+LEFT JOIN members AS m ON m.id=u.member_id
+SET la.app_user_id='owner'
+WHERE la.role_type='administrator'
+  AND (u.id IS NULL OR u.is_active<>1 OR (u.id<>'owner' AND (u.member_id IS NULL OR m.is_active<>1)));
+UPDATE leadership_assignments AS la
+LEFT JOIN app_users AS u ON u.id=la.app_user_id
+LEFT JOIN members AS m ON m.id=u.member_id
+SET la.app_user_id=NULL
+WHERE la.role_type='assistant_administrator'
+  AND la.app_user_id IS NOT NULL
+  AND (u.id IS NULL OR u.is_active<>1 OR u.member_id IS NULL OR m.is_active<>1);
 UPDATE app_users
 SET role=CASE
   WHEN id=(SELECT app_user_id FROM leadership_assignments WHERE role_type='administrator') THEN CASE WHEN id='owner' THEN 'owner' ELSE 'admin' END
