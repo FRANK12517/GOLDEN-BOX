@@ -7,7 +7,7 @@
     "dev": "vercel dev",
     "start": "vercel dev",
     "deploy": "vercel --prod",
-    "test": "node --test",
+    "test": "node --test --test-concurrency=1",
     "test:bootstrap": "node --test test/bootstrap.integration.test.js"
   },
   "dependencies": {

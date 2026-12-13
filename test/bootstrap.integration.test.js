@@ -27,7 +27,7 @@ test('GET /api/bootstrap executes its mysql2 snapshot queries', { skip: skipReas
   const payload = JSON.parse(response.body);
   assert.equal(payload.user.role, 'owner');
   assert.ok(payload.data);
-  for (const key of ['members', 'contribs', 'loans', 'cfg', 'about', 'dev', 'archive', 'trash']) {
+  for (const key of ['members', 'contribs', 'loans', 'loanRequests', 'cfg', 'about', 'dev', 'archive', 'trash']) {
     assert.ok(Object.hasOwn(payload.data, key), `bootstrap response is missing ${key}`);
   }
   assert.equal(payload.data.about.ver, `Version ${require('../package.json').version.split('.')[0]}.0 (Web Edition)`);

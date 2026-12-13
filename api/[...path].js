@@ -36,6 +36,8 @@ const APP_INFO = Object.freeze({
 const { db, setSession, clearSession, currentUser, currentRole, ensureLeadershipAssignments, requireRole, requireSettingsAccess, hashPassword, verifyPassword, assertSessionConfig } = require('./_lib/auth');
 const { contributionPaymentFields, contributionMetadataColumns, hasContributionMetadata, contributionSelectFields } = require('./_lib/contributions');
 const { isCurrentAdministrator, requireCurrentAdministrator, assertRoleHoldersDiffer } = require('./_lib/role-management');
+const { ensureLoanRequestSchema } = require('./_lib/loan-requests');
+const { assertCanReviewLoanRequest } = require('./_lib/loan-request-policy');
 const WRITERS = ['owner', 'admin', 'assistant'];
 const ALL_ROLES = ['owner', 'admin', 'assistant', 'member'];
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(value)); };
@@ -134,6 +136,16 @@ async function snapshot(p = db()) {
   const [correctionTables] = await p.query("SHOW TABLES LIKE 'contribution_corrections'");
   const [corrections] = correctionTables.length ? await p.query('SELECT id,contribution_id,previous_values,corrected_values,error_description,correction_type,correction_note,actor_role,actor_name,actor_id,created_at FROM contribution_corrections ORDER BY created_at DESC LIMIT 500') : [[]];
   const [loans] = await p.query("SELECT id,member_id AS mid,is_demo AS demo FROM loans ORDER BY created_at");
+  const [loanRequests] = await p.query(`SELECT \`lr\`.*,
+    \`m\`.\`full_name\` AS \`requester_name\`,\`m\`.\`staff_id\` AS \`requester_staff_id\`,\`m\`.\`account_number\` AS \`requester_account_number\`,
+    \`au\`.\`display_name\` AS \`leadership_approver_name\`,\`mu\`.\`display_name\` AS \`member_approver_name\`,\`ru\`.\`display_name\` AS \`rejector_name\`
+    FROM \`loan_requests\` AS \`lr\`
+    JOIN \`members\` AS \`m\` ON \`m\`.\`id\`=\`lr\`.\`requester_member_id\`
+    LEFT JOIN \`app_users\` AS \`au\` ON \`au\`.\`id\`=\`lr\`.\`admin_or_assistant_approved_by\`
+    LEFT JOIN \`app_users\` AS \`mu\` ON \`mu\`.\`id\`=\`lr\`.\`member_approved_by\`
+    LEFT JOIN \`app_users\` AS \`ru\` ON \`ru\`.\`id\`=\`lr\`.\`rejected_by\`
+    ORDER BY \`lr\`.\`created_at\` DESC`);
+  const [loanRequestApprovals] = await p.query('SELECT `request_id`,`approval_type`,`decision`,`actor_id`,`actor_role`,`actor_name`,`note`,`created_at` FROM `loan_request_approvals` ORDER BY `created_at`,`id`');
   const [tranches] = await p.query("SELECT id,loan_id,amount AS amt,start_date AS date,is_demo AS demo FROM loan_tranches ORDER BY sequence_no");
   const [repayments] = await p.query("SELECT id,loan_id,amount AS amt,repayment_date AS date,is_demo AS demo FROM repayments ORDER BY repayment_date");
   const [settings] = await p.query('SELECT setting_key,setting_value FROM app_settings');
@@ -148,6 +160,7 @@ async function snapshot(p = db()) {
   const cfg = Object.fromEntries(settings.map(x => [x.setting_key, parseSetting(x.setting_value)]));
   return {
     members, contribs, loans: loans.map(l => ({ ...l, tranches: tranches.filter(t => t.loan_id === l.id), pays: repayments.filter(r => r.loan_id === l.id) })),
+    loanRequests: loanRequests.map(r => ({...r, approvals: loanRequestApprovals.filter(a => a.request_id === r.id)})),
     cfg: { half: Number(financial?.half_month_rate_pct ?? 1), full: Number(financial?.full_month_rate_pct ?? 2.5), bt: financial?.buffer_mode ?? 'pct', buf: Number(financial?.buffer_value ?? 10), jan: !!financial?.january_reset_enabled, theme: cfg.theme ?? 'system', pin: '' },
     about: { br: 'fk', name: APP_INFO.name, ver: APP_VERSION_LABEL, desc: APP_INFO.description, feat: APP_INFO.features.join('\n') },
     dev: { name: APP_INFO.developerName, title: APP_INFO.developerTitle, org: APP_INFO.developerOrganization, phone: APP_INFO.developerPhone, phone2: APP_INFO.developerPhone2, link: '', ack: APP_INFO.acknowledgements.join('\n'), motto: APP_INFO.motto },
@@ -271,12 +284,101 @@ async function recalculateLoanRepayments(conn, loanId) {
   let interest=0;const total=()=>balances.reduce((s,x)=>s+x,0);
   for(const e of events){if(e.type===0){interest+=interestCents(balances[e.index],e.rate);continue;}const amt=moneyCents(e.p.amount);if(amt>interest+total())throw fail(409,'Repayment exceeds interest due and outstanding principal');const ip=Math.min(amt,interest);interest-=ip;let pp=Math.min(amt-ip,total());const principalPaid=pp;for(let i=0;i<balances.length&&pp>0;i++){const n=Math.min(pp,balances[i]);balances[i]-=n;pp-=n;}await conn.execute('UPDATE repayments SET interest_portion=?,principal_portion=?,balance_after=? WHERE id=?',[(ip/100).toFixed(2),(principalPaid/100).toFixed(2),(total()/100).toFixed(2),e.p.id]);}
 }
+async function createLoanRequest(req, res, user) {
+  roleCheck(user, ALL_ROLES);
+  if (!user.member_id) throw fail(403, 'Loan requests are available to registered members only');
+  const b = await body(req), requestType = String(b.request_type || b.type || 'LOAN').toUpperCase();
+  if (!['LOAN', 'TOP_UP'].includes(requestType)) throw fail(400, 'Request type must be LOAN or TOP_UP');
+  const requestedAmount = amount(b.amount), startDate = date(b.start_date || b.date || new Date().toISOString().slice(0, 10));
+  const note = String(b.note || '').trim();
+  if (note.length > 500) throw fail(400, 'Request note must be 500 characters or fewer');
+  const targetLoanId = requestType === 'TOP_UP' ? intId(b.loan_id || b.target_loan_id) : null;
+  if (requestType === 'LOAN' && (b.loan_id || b.target_loan_id)) throw fail(400, 'A new loan request cannot include an existing loan');
+  const conn = await db().getConnection(), requestId = id();
+  try {
+    await conn.beginTransaction();
+    const [members] = await conn.execute('SELECT `id` FROM `members` WHERE `id`=? AND `is_active`=1 FOR UPDATE', [user.member_id]);
+    if (!members.length) throw fail(403, 'Only active registered members can request a loan');
+    if (requestType === 'TOP_UP') {
+      const [loans] = await conn.execute('SELECT `id`,`member_id` FROM `loans` WHERE `id`=? FOR UPDATE', [targetLoanId]);
+      if (!loans.length || loans[0].member_id !== user.member_id) throw fail(400, 'Top-Up Request requires your own active eligible loan');
+      if (await loanPrincipalCents(conn, targetLoanId, startDate) <= 0) throw fail(400, 'Top-Up Request requires an active loan with outstanding principal');
+    }
+    await conn.execute('INSERT INTO `loan_requests` (`id`,`requester_id`,`requester_member_id`,`requester_role`,`request_type`,`target_loan_id`,`amount`,`requested_start_date`,`request_note`,`status`) VALUES (?,?,?,?,?,?,?,?,?,\'PENDING\')',
+      [requestId, user.id, user.member_id, user.role, requestType, targetLoanId, requestedAmount, startDate, note]);
+    await conn.commit();
+    return json(res, 201, { id: requestId, request_type: requestType, amount: requestedAmount, requested_start_date: startDate, status: 'PENDING' });
+  } catch (error) { await conn.rollback(); throw error; }
+  finally { conn.release(); }
+}
+async function decideLoanRequest(req, res, user, requestId) {
+  roleCheck(user, ALL_ROLES);
+  const b = await body(req), decision = String(b.decision || '').toUpperCase(), note = String(b.note || '').trim();
+  if (!['APPROVE', 'REJECT'].includes(decision)) throw fail(400, 'Decision must be APPROVE or REJECT');
+  if (note.length > 500 || decision === 'REJECT' && !note) throw fail(400, 'A rejection note of 1 to 500 characters is required when rejecting');
+  const conn = await db().getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.execute('SELECT * FROM `loan_requests` WHERE `id`=? FOR UPDATE', [requestId]);
+    if (!rows.length) throw fail(404, 'Loan request not found');
+    const request = rows[0];
+    if (request.status !== 'PENDING') throw fail(409, `This request is already ${String(request.status).toLowerCase()}`);
+    const approvalType = assertCanReviewLoanRequest(request, user, decision);
+    const approvalExists = approvalType === 'LEADERSHIP' ? request.admin_or_assistant_approved_by : request.member_approved_by;
+    if (approvalExists && approvalExists !== user.id) throw fail(409, 'Another approver has already recorded this approval');
+
+    if (decision === 'REJECT') {
+      await conn.execute('UPDATE `loan_requests` SET `status`=\'REJECTED\',`rejected_by`=?,`rejected_role`=?,`rejection_note`=?,`rejected_at`=CURRENT_TIMESTAMP WHERE `id`=?', [user.id, user.role, note, requestId]);
+      await conn.execute('INSERT INTO `loan_request_approvals` (`id`,`request_id`,`approval_type`,`decision`,`actor_id`,`actor_role`,`actor_name`,`note`) VALUES (?,?,\'REJECTION\',\'REJECTED\',?,?,?,?)', [id(), requestId, user.id, user.role, user.name, note]);
+      await conn.commit();
+      return json(res, 200, { id: requestId, status: 'REJECTED' });
+    }
+
+    if (!approvalExists) {
+      if (approvalType === 'LEADERSHIP') {
+        await conn.execute('UPDATE `loan_requests` SET `admin_or_assistant_approved_by`=?,`admin_or_assistant_approver_role`=?,`admin_or_assistant_approved_at`=CURRENT_TIMESTAMP WHERE `id`=?', [user.id, user.role, requestId]);
+      } else {
+        await conn.execute('UPDATE `loan_requests` SET `member_approved_by`=?,`member_approver_role`=\'member\',`member_approved_at`=CURRENT_TIMESTAMP WHERE `id`=?', [user.id, requestId]);
+      }
+      await conn.execute('INSERT INTO `loan_request_approvals` (`id`,`request_id`,`approval_type`,`decision`,`actor_id`,`actor_role`,`actor_name`,`note`) VALUES (?,?,?,\'APPROVED\',?,?,?,?)', [id(), requestId, approvalType, user.id, user.role, user.name, note]);
+      if (approvalType === 'LEADERSHIP') request.admin_or_assistant_approved_by = user.id;
+      else request.member_approved_by = user.id;
+    }
+
+    const requiresDualApproval = request.requester_role !== 'member';
+    const fullyApproved = !requiresDualApproval || (request.admin_or_assistant_approved_by && request.member_approved_by);
+    if (!fullyApproved) {
+      await conn.commit();
+      return json(res, 200, { id: requestId, status: 'PENDING', awaiting: request.member_approved_by ? 'Administrator or Assistant Administrator' : 'registered Member' });
+    }
+
+    const memberId = request.requester_member_id, startDate = String(request.requested_start_date).slice(0, 10), requestAmount = String(request.amount);
+    let officialLoanId = request.target_loan_id;
+    if (request.request_type === 'LOAN') {
+      officialLoanId = id();
+      await conn.execute('INSERT INTO `loans` (`id`,`member_id`,`is_demo`,`created_by_user_id`) VALUES (?,?,0,?)', [officialLoanId, memberId, user.id]);
+      await conn.execute('INSERT INTO `loan_tranches` (`id`,`loan_id`,`amount`,`start_date`,`sequence_no`,`is_demo`,`created_by_user_id`) VALUES (?,?,?,?,1,0,?)', [id(), officialLoanId, requestAmount, startDate, user.id]);
+    } else {
+      const [loanRows] = await conn.execute('SELECT `id`,`member_id` FROM `loans` WHERE `id`=? FOR UPDATE', [request.target_loan_id]);
+      if (!loanRows.length || loanRows[0].member_id !== memberId || await loanPrincipalCents(conn, request.target_loan_id, startDate) <= 0) throw fail(409, 'The requested top-up loan is no longer active or eligible');
+      officialLoanId = loanRows[0].id;
+      const [[sequence]] = await conn.execute('SELECT COALESCE(MAX(`sequence_no`),0)+1 AS `next_sequence` FROM `loan_tranches` WHERE `loan_id`=? FOR UPDATE', [officialLoanId]);
+      await conn.execute('INSERT INTO `loan_tranches` (`id`,`loan_id`,`amount`,`start_date`,`sequence_no`,`is_demo`,`created_by_user_id`) VALUES (?,?,?,?,?,0,?)', [id(), officialLoanId, requestAmount, startDate, sequence.next_sequence, user.id]);
+    }
+    await recalculateLoanRepayments(conn, officialLoanId);
+    await conn.execute('UPDATE `loan_requests` SET `status`=\'APPROVED\',`loan_id`=?,`approved_at`=CURRENT_TIMESTAMP WHERE `id`=?', [officialLoanId, requestId]);
+    await conn.commit();
+    return json(res, 200, { id: requestId, status: 'APPROVED', loan_id: officialLoanId, request_type: request.request_type });
+  } catch (error) { await conn.rollback(); throw error; }
+  finally { conn.release(); }
+}
 module.exports = async (req, res) => {
   try {
     const route = routeSegments(req);
     const method = req.method.toUpperCase();
-    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); await ensureLeadershipAssignments(); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
+    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); await ensureLeadershipAssignments(); await ensureLoanRequestSchema(db()); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
     await ensureLeadershipAssignments();
+    await ensureLoanRequestSchema(db());
     const user = await currentUser(req);
     if (route[0] === 'auth' && route[1] === 'setup-owner' && method === 'POST') {
       assertSessionConfig();
@@ -311,7 +413,7 @@ module.exports = async (req, res) => {
 
     if (route[0] === 'contributions' && method === 'DELETE') return json(res,403,{error:'Contribution records cannot be deleted; use Make corrections instead.'});
 
-    if (route[0] === 'bootstrap' && method === 'GET') { roleCheck(user,ALL_ROLES); const data=await snapshot(),assignments=await roleAssignments(db());data.members.forEach(member=>{member.role=member.id===assignments.administrator?.member_id?'admin':member.id===assignments.assistantAdministrator?.member_id?'assistant':'member'});if(user.role==='member'){data.members=data.members.filter(x=>x.id===user.member_id);data.contribs=data.contribs.filter(x=>x.mid===user.member_id);data.loans=data.loans.filter(x=>x.mid===user.member_id);data.archive=data.archive.map(a=>({...a,contribs:a.contribs.filter(x=>x.mid===user.member_id),loans:a.loans.filter(x=>x.mid===user.member_id),share:Object.fromEntries(Object.entries(a.share).filter(([mid])=>mid===user.member_id))}));data.trash=[];data.corrections=[];}else if(!WRITERS.includes(user.role)){data.trash=[];data.corrections=[];}data.roleAssignments=isCurrentAdministrator(user,assignments.administrator?.id)?roleAssignmentPayload(assignments):null; return json(res,200,{user,data}); }
+    if (route[0] === 'bootstrap' && method === 'GET') { roleCheck(user,ALL_ROLES); const data=await snapshot(),assignments=await roleAssignments(db());data.members.forEach(member=>{member.role=member.id===assignments.administrator?.member_id?'admin':member.id===assignments.assistantAdministrator?.member_id?'assistant':'member'});if(user.role==='member'){data.members=data.members.filter(x=>x.id===user.member_id);data.contribs=data.contribs.filter(x=>x.mid===user.member_id);data.loans=data.loans.filter(x=>x.mid===user.member_id);data.loanRequests=data.loanRequests.filter(x=>x.requester_member_id===user.member_id||(x.status==='PENDING'&&x.requester_role!=='member'&&x.requester_member_id!==user.member_id));data.archive=data.archive.map(a=>({...a,contribs:a.contribs.filter(x=>x.mid===user.member_id),loans:a.loans.filter(x=>x.mid===user.member_id),share:Object.fromEntries(Object.entries(a.share).filter(([mid])=>mid===user.member_id))}));data.trash=[];data.corrections=[];}else if(!WRITERS.includes(user.role)){data.trash=[];data.corrections=[];}data.roleAssignments=isCurrentAdministrator(user,assignments.administrator?.id)?roleAssignmentPayload(assignments):null; return json(res,200,{user,data}); }
     if (route[0] === 'members' && route.length === 1 && method === 'POST') { roleCheck(user); const result=await createMember(await body(req),user); return json(res,201,result); }
     if (route[0] === 'members' && route[1] === 'by-staff' && route[2] && method === 'GET') { roleCheck(user,ALL_ROLES);if(user.role==='member'&&user.staff_id!==route[2])throw fail(403,'Members may look up only their own record');const [r]=await db().execute('SELECT id,full_name AS name,staff_id,phone,next_of_kin,account_number,role FROM members WHERE staff_id=? AND is_active=1 LIMIT 1',[route[2]]); return r[0]?json(res,200,r[0]):json(res,404,{error:'Member not found'}); }
     if (route[0] === 'members' && route[1] && method === 'PATCH') { roleCheck(user); const b=await body(req), [old]=await db().execute('SELECT * FROM members WHERE id=?',[route[1]]); if(!old.length)throw fail(404,'Member not found'); const m=old[0];if(user.member_id===m.id)throw fail(403,'You cannot change your own member role or profile');if(b.role!==undefined&&b.role!==m.role)throw fail(403,'Administrator roles can only be changed in Settings by the current Administrator'); const name=String(b.name??m.full_name).trim().replace(/\s+/g,' '),staff=String(b.staff_id??m.staff_id).trim(), phone=String(b.phone??m.phone).trim(),kin=String(b.next_of_kin??m.next_of_kin).trim(),role=m.role;
@@ -335,6 +437,14 @@ module.exports = async (req, res) => {
     if(route[0]==='contributions'&&route[1]&&route[2]==='restore'&&method==='POST')throw fail(403,'Contribution records cannot be deleted; use Make corrections instead.');
     if (route[0] === 'contributions' && method === 'GET') { roleCheck(user,ALL_ROLES); const cols=await contributionMetadataColumns(db());const [r]=await db().query(`SELECT * FROM contributions ${cols.has('archived_at')?'WHERE `archived_at` IS NULL ':''}ORDER BY contribution_date`);const items=r.map(x=>({...x,contribution_mode:x.contribution_mode||'CASH',momo_network:x.momo_network||null,momo_phone:x.momo_phone||null,momo_transaction_id:x.momo_transaction_id||null}));return json(res,200,{items:user.role==='member'?items.filter(x=>x.member_id===user.member_id):items}); }
     if (route[0] === 'contributions' && route.length === 1 && method === 'POST') { roleCheck(user);const b=await body(req),member=intId(b.member_id||b.mid),amt=amount(b.amount??b.amt),d=date(b.date),payment=contributionPaymentFields(b);canAccessMember(user,member);const cid=String(b.id||id()).slice(0,64),note=String(b.note||'').slice(0,500),c=await db().getConnection();try{await c.beginTransaction();await insertContributionRow(c,{id:cid,member_id:member,amount:amt,date:d,note,is_demo:b.is_demo?1:0,created_by_user_id:user.id,payment});await c.commit()}catch(e){await c.rollback();throw e}finally{c.release()}return json(res,201,{id:cid,member_id:member,amount:amt,date:d,note,...payment}); }
+    if (route[0] === 'loan-requests' && route.length === 1 && method === 'GET') {
+      roleCheck(user, ALL_ROLES);
+      const [items] = await db().execute(`SELECT \`lr\`.*,\`m\`.\`full_name\` AS \`requester_name\`,\`m\`.\`staff_id\` AS \`requester_staff_id\`,\`m\`.\`account_number\` AS \`requester_account_number\`,\`au\`.\`display_name\` AS \`leadership_approver_name\`,\`mu\`.\`display_name\` AS \`member_approver_name\`,\`ru\`.\`display_name\` AS \`rejector_name\` FROM \`loan_requests\` AS \`lr\` JOIN \`members\` AS \`m\` ON \`m\`.\`id\`=\`lr\`.\`requester_member_id\` LEFT JOIN \`app_users\` AS \`au\` ON \`au\`.\`id\`=\`lr\`.\`admin_or_assistant_approved_by\` LEFT JOIN \`app_users\` AS \`mu\` ON \`mu\`.\`id\`=\`lr\`.\`member_approved_by\` LEFT JOIN \`app_users\` AS \`ru\` ON \`ru\`.\`id\`=\`lr\`.\`rejected_by\` ORDER BY \`lr\`.\`created_at\` DESC`);
+      const [approvals] = await db().execute('SELECT `request_id`,`approval_type`,`decision`,`actor_id`,`actor_role`,`actor_name`,`note`,`created_at` FROM `loan_request_approvals` ORDER BY `created_at`,`id`');
+      return json(res, 200, { items: (user.role === 'member' ? items.filter(x => x.requester_member_id === user.member_id || (x.status === 'PENDING' && x.requester_role !== 'member' && x.requester_member_id !== user.member_id)) : items).map(x => ({ ...x, approvals: approvals.filter(a => a.request_id === x.id) })) });
+    }
+    if (route[0] === 'loan-requests' && route.length === 1 && method === 'POST') return createLoanRequest(req, res, user);
+    if (route[0] === 'loan-requests' && route[1] && route[2] === 'decision' && method === 'POST') return decideLoanRequest(req, res, user, intId(route[1]));
     if(route[0]==='loans'&&method==='GET'){roleCheck(user,ALL_ROLES);const s=await snapshot();return json(res,200,{items:user.role==='member'?s.loans.filter(x=>x.mid===user.member_id):s.loans});}
     if(route[0]==='loans'&&route.length===1&&method==='POST'){roleCheck(user);const b=await body(req),member=intId(b.member_id||b.mid);canAccessMember(user,member);const c=await db().getConnection(),loan=String(b.id||id()).slice(0,64);try{await c.beginTransaction();await c.execute('INSERT INTO loans(id,member_id,is_demo,created_by_user_id) VALUES(?,?,?,?)',[loan,member,b.is_demo?1:0,user.id]);const amt=amount(b.amount??b.amt),d=date(b.date||b.start_date),[rr]=await c.execute('SELECT COALESCE(MAX(sequence_no),0)+1 AS n FROM loan_tranches WHERE loan_id=?',[loan]);await c.execute('INSERT INTO loan_tranches(id,loan_id,amount,start_date,sequence_no,is_demo,created_by_user_id) VALUES(?,?,?,?,?,?,?)',[String(b.tranche_id||id()).slice(0,64),loan,amt,d,rr[0].n,b.is_demo?1:0,user.id]);await recalculateLoanRepayments(c,loan);await c.commit()}catch(e){await c.rollback();throw e}finally{c.release()}return json(res,201,{id:loan,mid:member,tranches:[{amt:amount(b.amount??b.amt),date:b.date||b.start_date}],pays:[]});}
     if(route[0]==='loans'&&route[1]&&route[2]==='tranches'&&method==='POST'){roleCheck(user);const b=await body(req),[lr]=await db().execute('SELECT member_id FROM loans WHERE id=?',[route[1]]);if(!lr.length)throw fail(404,'Loan not found');canAccessMember(user,lr[0].member_id);const amt=amount(b.amount??b.amt),d=date(b.date||b.start_date),c=await db().getConnection(),tid=String(b.id||id()).slice(0,64);try{await c.beginTransaction();const [[n]]=await c.execute('SELECT COALESCE(MAX(sequence_no),0)+1 AS n FROM loan_tranches WHERE loan_id=? FOR UPDATE',[route[1]]);await c.execute('INSERT INTO loan_tranches(id,loan_id,amount,start_date,sequence_no,is_demo,created_by_user_id) VALUES(?,?,?,?,?,?,?)',[tid,route[1],amt,d,n.n,b.is_demo?1:0,user.id]);await recalculateLoanRepayments(c,route[1]);await c.commit()}catch(e){await c.rollback();throw e}finally{c.release()}return json(res,201,{id:tid,amt,date:d});}

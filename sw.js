@@ -1,5 +1,5 @@
 /* Cache only the static application shell. Never cache API or user records. */
-const CACHE = 'golden-box-shell-v1';
+const CACHE = 'golden-box-shell-v2';
 const SHELL = ['./index.html', './offline.html', './manifest.webmanifest', './icon.svg'];
 const APP_PATH = new URL('./index.html', self.location.href).pathname;
 
