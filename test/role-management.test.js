@@ -17,6 +17,12 @@ test('the Administrator and Assistant Administrator must be different members', 
   assert.throws(() => assertRoleHoldersDiffer('member-a', 'member-a'), error => error.status === 400);
 });
 
+test('Settings is editable by owner, Administrator and Assistant Administrator only', () => {
+  const allowed = ['owner', 'admin', 'assistant'];
+  for (const role of allowed) assert.doesNotThrow(() => requireRole({ id: role, role }, allowed));
+  assert.throws(() => requireRole({ id: 'registered-member', role: 'member' }, allowed), error => error.status === 403);
+});
+
 test('request-time role resolution promotes current holders and immediately demotes stale sessions', async () => {
   const executor = assignments => ({ async execute(sql) { const [rows] = sql.includes('leadership_assignments') ? [[...assignments].map(([role_type, app_user_id]) => ({ role_type, app_user_id }))] : [[]]; return [rows]; } });
   assert.equal(await currentRole({ id: 'admin-new', role: 'admin' }, executor([['administrator', 'admin-new']])), 'admin');
