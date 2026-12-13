@@ -22,6 +22,27 @@ function amount(v, name = 'amount') {
 function legacyAmount(v) { const n=Number(v);if(!Number.isFinite(n)||n<=0||n>9999999999.99)throw fail(400,'Imported amounts must be positive and fit DECIMAL(12,2)');return (Math.round((n+Number.EPSILON)*100)/100).toFixed(2); }
 function date(v, name = 'date') { if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) || Number.isNaN(Date.parse(`${v}T00:00:00Z`)) || new Date(`${v}T00:00:00Z`).toISOString().slice(0,10)!==v) throw fail(400, `${name} must be YYYY-MM-DD`); return v; }
 function intId(v) { if (!String(v || '').trim() || String(v).length > 64) throw fail(400, 'Invalid record id'); return String(v); }
+function decodePathSegments(value, decode=true) {
+  const parts=(Array.isArray(value)?value:[value]).flatMap(x=>String(x||'').split('/')).filter(Boolean);
+  if(parts[0]==='api')parts.shift();
+  if(!decode)return parts;
+  try{return parts.map(decodeURIComponent)}catch{throw fail(400,'Malformed API path')}
+}
+function normalizeApiPath(pathname) {
+  let path=String(pathname||'').replace(/\\/g,'/').replace(/\/{2,}/g,'/').replace(/^\/+|\/+$/g,'');
+  if(path==='api')return '';
+  if(path.startsWith('api/'))path=path.slice(4);
+  return path;
+}
+function routeSegments(req) {
+  const parsed=new URL(req.url||'/', 'https://vercel.invalid'),pathname=parsed.pathname;
+  const normalized=normalizeApiPath(pathname);
+  const placeholder=/(?:^|\/)\[\.\.\.path\](?:\.js)?$/i.test(normalized);
+  const queryPath=parsed.searchParams.getAll('path');
+  const catchallParam=(req.query&&req.query.path)??(queryPath.length>1?queryPath:queryPath[0]);
+  if(placeholder||(normalized===''&&catchallParam))return decodePathSegments(catchallParam,false);
+  return decodePathSegments(normalized);
+}
 async function setting(key) { const [r] = await db().execute('SELECT setting_value FROM app_settings WHERE setting_key=?', [key]); return r[0] ? r[0].setting_value : null; }
 function parseSetting(value) { if (typeof value !== 'string') return value; try { return JSON.parse(value); } catch { return value; } }
 async function snapshot() {
@@ -144,7 +165,7 @@ async function recalculateLoanRepayments(conn, loanId) {
 }
 module.exports = async (req, res) => {
   try {
-    const route = new URL(req.url, 'https://local').pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+    const route = routeSegments(req);
     const method = req.method.toUpperCase();
     if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); return json(res, 200, { ok: true, database: 'golden_box' }); }
     const user = await currentUser(req);
