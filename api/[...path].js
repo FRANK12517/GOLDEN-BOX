@@ -39,6 +39,7 @@ const { isCurrentAdministrator, requireCurrentAdministrator, assertRoleHoldersDi
 const { ensureLoanRequestSchema } = require('./_lib/loan-requests');
 const { assertCanReviewLoanRequest } = require('./_lib/loan-request-policy');
 const { validateDraft, validateDraftView, validateSaveReason } = require('./_lib/session-state');
+const { ensureDemoDataSchema, requireSystemOwner, loadDemoData, resetDemoData } = require('./_lib/demo-data');
 const WRITERS = ['owner', 'admin', 'assistant'];
 const ALL_ROLES = ['owner', 'admin', 'assistant', 'member'];
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(value)); };
@@ -377,10 +378,11 @@ module.exports = async (req, res) => {
   try {
     const route = routeSegments(req);
     const method = req.method.toUpperCase();
-    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); await ensureLeadershipAssignments(); await ensureLoanRequestSchema(db()); await ensureSessionSchema(db()); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
+    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); await ensureLeadershipAssignments(); await ensureLoanRequestSchema(db()); await ensureSessionSchema(db()); await ensureDemoDataSchema(db()); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
     await ensureLeadershipAssignments();
     await ensureLoanRequestSchema(db());
     await ensureSessionSchema(db());
+    await ensureDemoDataSchema(db());
     const user = await currentUser(req);
     if (route[0] === 'auth' && route[1] === 'setup-owner' && method === 'POST') {
       assertSessionConfig();
@@ -412,6 +414,9 @@ module.exports = async (req, res) => {
     if (route[0] === 'auth' && route[1] === 'me' && method === 'GET') { if(!user)throw fail(401,'Sign in required'); return json(res,200,{user,session:{idle_warning_minutes:IDLE_WARNING_MINUTES,idle_timeout_minutes:IDLE_TIMEOUT_MINUTES}}); }
     if (route[0] === 'auth' && route[1] === 'check-pin' && method === 'POST') { roleCheck(user);const b=await body(req),pin=String(b.pin||'');if(pin.length>128)throw fail(400,'PIN is too long');const stored=parseSetting(await setting('session_pin_hash'));if(!stored)return json(res,200,{ok:true,configured:false,valid:false});return json(res,200,{ok:true,configured:true,valid:verifyPassword(pin,stored)}); }
     if (!user) throw fail(401,'Sign in required');
+
+    if (route[0] === 'demo' && route[1] === 'load' && method === 'POST') { requireSystemOwner(user); const result=await loadDemoData(user,{db,contributionMetadataColumns,hasContributionMetadata,repaymentPreview,recalculateLoanRepayments});return json(res,200,{ok:true,...result}); }
+    if (route[0] === 'demo' && route[1] === 'reset' && method === 'POST') { requireSystemOwner(user); const result=await resetDemoData(user,{db,recalculateLoanRepayments});return json(res,200,{ok:true,...result}); }
 
     if (route[0] === 'session' && route[1] === 'config' && method === 'GET') return json(res,200,{idle_warning_minutes:IDLE_WARNING_MINUTES,idle_timeout_minutes:IDLE_TIMEOUT_MINUTES});
     if (route[0] === 'session' && route[1] === 'activity' && method === 'POST') { if(!await touchSessionActivity(req,user))throw fail(401,'Session expired due to inactivity'); return json(res,200,{ok:true,expires_in_seconds:IDLE_TIMEOUT_MINUTES*60}); }

@@ -155,6 +155,15 @@ ALTER TABLE repayments ADD COLUMN IF NOT EXISTS interest_portion DECIMAL(12,2) N
 ALTER TABLE repayments ADD COLUMN IF NOT EXISTS principal_portion DECIMAL(12,2) NOT NULL DEFAULT 0.00;
 ALTER TABLE repayments ADD COLUMN IF NOT EXISTS balance_after DECIMAL(12,2) NOT NULL DEFAULT 0.00;
 
+CREATE TABLE IF NOT EXISTS `demo_data_records` (
+  `batch_key` VARCHAR(64) NOT NULL,
+  `record_kind` ENUM('member','contribution','loan','tranche','repayment') NOT NULL,
+  `record_id` VARCHAR(64) NOT NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`batch_key`,`record_kind`,`record_id`),
+  KEY `idx_demo_data_records_kind` (`record_kind`,`record_id`)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS loan_requests (
   id VARCHAR(64) NOT NULL,
   requester_id VARCHAR(64) NOT NULL,
