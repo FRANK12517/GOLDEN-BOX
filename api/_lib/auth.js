@@ -4,10 +4,14 @@ const { db } = require('./db');
 const COOKIE = 'gb_session';
 const DAY = 7 * 24 * 60 * 60;
 function secret() {
-  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)
-    throw new Error('SESSION_SECRET must contain at least 32 characters');
+  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
+    const error = new Error('SESSION_SECRET must contain at least 32 characters');
+    error.code = 'CONFIGURATION_ERROR';
+    throw error;
+  }
   return process.env.SESSION_SECRET;
 }
+function assertSessionConfig() { secret(); }
 function b64(value) { return Buffer.from(value).toString('base64url'); }
 function sign(value) { return crypto.createHmac('sha256', secret()).update(value).digest('base64url'); }
 function cookieValue(user) {
@@ -61,4 +65,4 @@ function verifyPassword(password, encoded) {
   const actual = crypto.scryptSync(password, Buffer.from(salt, 'base64url'), expected.length);
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
-module.exports = { db, setSession, clearSession, currentUser, requireRole, hashPassword, verifyPassword };
+module.exports = { db, setSession, clearSession, currentUser, requireRole, hashPassword, verifyPassword, assertSessionConfig };

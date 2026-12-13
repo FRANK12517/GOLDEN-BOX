@@ -1,5 +1,5 @@
 const crypto = require('node:crypto');
-const { db, setSession, clearSession, currentUser, requireRole, hashPassword, verifyPassword } = require('./_lib/auth');
+const { db, setSession, clearSession, currentUser, requireRole, hashPassword, verifyPassword, assertSessionConfig } = require('./_lib/auth');
 const WRITERS = ['owner', 'admin', 'assistant'];
 const ALL_ROLES = ['owner', 'admin', 'assistant', 'member'];
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(value)); };
@@ -149,14 +149,16 @@ module.exports = async (req, res) => {
     if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); return json(res, 200, { ok: true, database: 'golden_box' }); }
     const user = await currentUser(req);
     if (route[0] === 'auth' && route[1] === 'setup-owner' && method === 'POST') {
+      assertSessionConfig();
       const b = await body(req), password = String(b.password || '');
       if (password.length < 12 || password.length > 200) throw fail(400, 'Owner password must be at least 12 characters');
       const conn = await db().getConnection();
-      try { await conn.beginTransaction(); const [r] = await conn.execute("SELECT id,display_name,role FROM app_users WHERE id='owner' AND setup_required=1 AND password_hash IS NULL FOR UPDATE"); if (!r.length) throw fail(409, 'Owner setup has already been completed');
+      try { await conn.beginTransaction(); const [r] = await conn.execute("SELECT id,display_name,role FROM app_users WHERE id='owner' AND username='owner' AND staff_id='867615' AND role='owner' AND is_active=1 AND setup_required=1 AND password_hash IS NULL FOR UPDATE"); if (!r.length) throw fail(409, 'Owner setup is unavailable or has already been completed. Sign in with the configured owner password.');
         const hash = hashPassword(password); await conn.execute("UPDATE app_users SET password_hash=?,setup_required=0 WHERE id='owner' AND setup_required=1", [hash]); await conn.commit(); const owner={id:'owner',name:r[0].display_name,role:'owner'}; setSession(res,owner); return json(res,201,{user:owner});
       } catch(e){await conn.rollback();throw e} finally{conn.release()}
     }
     if (route[0] === 'auth' && route[1] === 'login' && method === 'POST') {
+      assertSessionConfig();
       const b=await body(req), username=String(b.staff_id||b.username||'').trim(), password=String(b.password||''); if(username.length>191||password.length>200||String(b.name||'').length>160)throw fail(400,'Sign-in values are too long');let u;
       const [owners]=await db().execute("SELECT id,display_name,staff_id,role,password_hash,setup_required FROM app_users WHERE id='owner' AND is_active=1");
       const owner=owners[0];
@@ -238,7 +240,7 @@ module.exports = async (req, res) => {
       }catch(e){await c.rollback();throw e}finally{c.release()}
     }
     return json(res,404,{error:'Endpoint not found'});
-  } catch (e) { const status=e.status||(e.code==='ER_DUP_ENTRY'?409:500);return json(res,status,{error:e.status||e.code==='ER_DUP_ENTRY'?e.message:'Internal server error',...(e.code?{code:e.code}:{})}); }
+  } catch (e) { const status=e.status||(e.code==='ER_DUP_ENTRY'?409:500),known=!!e.status||e.code==='ER_DUP_ENTRY'||e.code==='CONFIGURATION_ERROR';return json(res,status,{error:known?e.message:'Internal server error',...(e.code?{code:e.code}:{})}); }
 };
 
 async function deleteLoanItem(res,user,loanId,recordId,type){
