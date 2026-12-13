@@ -1,6 +1,6 @@
 /* Cache only the static application shell. Never cache API or user records. */
-const CACHE = 'golden-box-shell-v3';
-const SHELL = ['./index.html', './offline.html', './manifest.webmanifest', './icon.svg', './assets/frankit-consult-flyer.png'];
+const CACHE = 'golden-box-shell-v4';
+const SHELL = ['./index.html', './offline.html', './manifest.webmanifest', './icon.svg', './assets/frankit-consult-flyer.png', './assets/frankit-consult-landmark.png'];
 const APP_PATH = new URL('./index.html', self.location.href).pathname;
 
 self.addEventListener('install', event => {

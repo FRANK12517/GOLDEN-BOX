@@ -94,6 +94,8 @@ a,summary{touch-action:manipulation}
 .developer-flyer{display:flex;justify-content:center;min-width:0}
 .developer-flyer img{display:block;width:min(100%,360px);height:auto;max-height:720px;object-fit:contain;border-radius:8px}
 .developer-copy{min-width:0}
+.about-landmark{margin:24px 0 8px;padding-bottom:8px}
+.about-landmark img{display:block;width:100%;max-width:100%;height:auto;object-fit:contain;border-radius:10px}
 @media(min-width:640px){
   header{gap:12px;padding-top:12px;padding-bottom:12px}
   header img{width:48px;height:48px}
@@ -265,7 +267,7 @@ about(){
  return`<h2>About & developer</h2>
  <div class="box"><div class="hero">${LG()}<p class="motto">${MT}</p></div><h3 style="margin-top:0">DEVELOPED BY: FRANKIT CONSULT</h3><p><b>APPLICATION:</b> Golden Box</p><p class="note"><b>${ABOUT_VERSION}</b></p><h3>What it does</h3>${bullets(ABOUT_FEATURES)}</div>
  <div class="box"><div class="developer-layout"><div class="developer-flyer"><img src="assets/frankit-consult-flyer.png" alt="FRANKIT CONSULT services flyer"></div><div class="developer-copy"><h3 style="margin-top:0">Developer</h3><p><b>FRANKIT CONSULT</b></p><p>We provide reliable IT and financial solutions for groups and organisations. From systems and support to financial tools and strategy, we help organisations run efficiently, make better decisions, and build for long-term success.</p><p>Frank Abban</p><p>Phone: <a href="tel:0241911273">Call 0241911273</a> or <a href="https://wa.me/233207530771" target="_blank" rel="noopener">WhatsApp 0207530771</a></p></div></div>
- <h3>Acknowledgements</h3>${bullets(ABOUT_ACKS)}<p class="note"><i>"I can do all things through Christ which strengtheneth me." Philippians 4:13</i></p></div>`
+  <h3>Acknowledgements</h3>${bullets(ABOUT_ACKS)}<p class="note"><i>"I can do all things through Christ which strengtheneth me." Philippians 4:13</i></p><div class="about-landmark"><img src="assets/frankit-consult-landmark.png" alt="FRANKIT CONSULT landmark building illustration"></div></div>`
 }
 };
 /* ================= TAKE HOME (separate module; Interest sharing is untouched) =================
