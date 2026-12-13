@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const test = require('node:test');
 
 const hasDatabaseConfig = Boolean(process.env.DATABASE_URL || (process.env.TIDB_HOST && process.env.TIDB_USER && process.env.TIDB_PASSWORD));
@@ -9,7 +10,8 @@ test('GET /api/bootstrap executes its mysql2 snapshot queries', { skip: skipReas
   const { db, setSession } = require('../api/_lib/auth');
   const handler = require('../api/[...path]');
   const pool = db();
-  t.after(async () => pool.end());
+  let ownerSessionHash;
+  t.after(async () => { if(ownerSessionHash)await pool.execute('DELETE FROM `app_sessions` WHERE `session_hash`=?',[ownerSessionHash]).catch(()=>{}); await pool.end(); });
 
   const response = {
     statusCode: 200,
@@ -17,8 +19,10 @@ test('GET /api/bootstrap executes its mysql2 snapshot queries', { skip: skipReas
     setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
     end(value) { this.body = value; }
   };
-  setSession(response, { id: 'owner' });
+  await setSession(response, { id: 'owner' });
   const cookie = response.headers['set-cookie'].split(';', 1)[0];
+  const claims = JSON.parse(Buffer.from(decodeURIComponent(cookie.slice(cookie.indexOf('=')+1)).split('.')[0],'base64url').toString());
+  ownerSessionHash=crypto.createHash('sha256').update(claims.sid).digest('hex');
   const request = { method: 'GET', url: '/api/bootstrap', headers: { cookie } };
 
   await handler(request, response);

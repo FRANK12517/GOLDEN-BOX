@@ -34,6 +34,35 @@ CREATE TABLE IF NOT EXISTS app_users (
   CONSTRAINT fk_app_users_member FOREIGN KEY (member_id) REFERENCES members(id)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS `app_sessions` (
+  `session_hash` CHAR(64) NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  `member_id` VARCHAR(64) NULL,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `last_activity_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `expires_at` TIMESTAMP NOT NULL,
+  `revoked_at` TIMESTAMP NULL DEFAULT NULL,
+  `logout_reason` VARCHAR(32) NULL,
+  PRIMARY KEY (`session_hash`),
+  KEY `idx_app_sessions_user_expiry` (`user_id`,`expires_at`),
+  CONSTRAINT `fk_app_sessions_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_app_sessions_member` FOREIGN KEY (`member_id`) REFERENCES `members` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS `session_autosaves` (
+  `user_id` VARCHAR(64) NOT NULL,
+  `member_id` VARCHAR(64) NULL,
+  `active_view` VARCHAR(80) NOT NULL,
+  `draft_state` JSON NOT NULL,
+  `save_reason` ENUM('idle_warning','idle_logout','manual') NOT NULL DEFAULT 'manual',
+  `saved_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`user_id`),
+  KEY `idx_session_autosaves_saved_at` (`saved_at`),
+  CONSTRAINT `fk_session_autosaves_user` FOREIGN KEY (`user_id`) REFERENCES `app_users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_session_autosaves_member` FOREIGN KEY (`member_id`) REFERENCES `members` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
 ALTER TABLE app_users ADD COLUMN IF NOT EXISTS staff_id VARCHAR(100) NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_app_users_staff_id ON app_users(staff_id);
 

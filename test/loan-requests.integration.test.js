@@ -24,10 +24,10 @@ test('loan requests remain pending until the required approvals and then synchro
     people[name] = { memberId, userId, fullName: `${name} ${token}`, staffId, accountNumber };
   }
   for (const name of ['standard', 'admin', 'assistant', 'memberApprover', 'noLoan']) member(name);
-  function cookieFor(person) { const res = output(); setSession(res, { id: person.userId }); return res.headers['set-cookie'].split(';', 1)[0]; }
+  async function cookieFor(person) { const res = output(); await setSession(res, { id: person.userId }); return res.headers['set-cookie'].split(';', 1)[0]; }
   async function call(person, method, path, body) {
     const res = output();
-    await handler({ method, url: `/api/${path}`, headers: { cookie: cookieFor(person) }, body }, res);
+    await handler({ method, url: `/api/${path}`, headers: { cookie: await cookieFor(person) }, body }, res);
     return { status: res.statusCode, body: JSON.parse(res.body || '{}') };
   }
 

@@ -21,6 +21,8 @@ Add these **server-side** environment variables to the Vercel project (Productio
 - `TIDB_DATABASE`: `golden_box`.
 - `TIDB_CA` (optional): TiDB cluster CA certificate contents if the connection details require a custom CA.
 - `SESSION_SECRET`: a newly generated random secret with at least 32 characters. Generate one with `openssl rand -base64 48` and keep it private.
+- `SESSION_IDLE_WARNING_MINUTES` (optional): minutes before idle logout when the autosave warning appears. Defaults to `13`.
+- `SESSION_IDLE_TIMEOUT_MINUTES` (optional): total inactivity minutes before logout. Defaults to `15` and must be greater than the warning value (maximum `120`).
 
 Make sure the TiDB Cloud public endpoint is enabled and its network access list permits connections from the Vercel deployment. Use an approved static egress path if your cluster requires fixed source IPs.
 
@@ -67,4 +69,4 @@ Contribution records use `contribution_mode` (`CASH` or `MOBILE_MONEY`) with nul
 
 The seeded owner may also sign in with `{"name":"FRANK ABBAN","staff_id":"867615","password":"..."}` after setup. Do not insert a plain-text password into SQL. Invalid owner passwords return `401`; attempts before initial setup return `428`; non-owner mutation attempts return `403`; malformed amounts or dates return `400`; overpayments return `400` or `409`. Successful writes are followed by a fresh `/api/bootstrap` read in the UI. Repayment bounds and interest-first allocation are calculated by the API in integer cents. January close computes closed loans and interest shares from database rows inside its transaction; client-supplied share values are ignored.
 
-`npm test` runs contribution validation tests and optional TiDB integration checks. For the contribution API persistence test, set `TIDB_TEST_DATABASE_URL` to a disposable database with `schema.sql` applied and `TEST_SESSION_SECRET` to a temporary 32-character-or-longer secret. The integration test creates and removes a uniquely named test member and its contributions.
+`npm test` runs contribution, role, loan-request, and autosave validation tests plus optional TiDB integration checks. Runtime startup creates `app_sessions` and `session_autosaves` if needed; they are also included in `schema.sql`. Session idle expiry and revocation are checked against TiDB on every authenticated API request. Only explicit user activity renews the server-side idle expiry; background app requests do not. The UI saves in-progress form values (never password fields) per authenticated user before the warning and offers recovery after sign-in. To run the autosave integration test, set `TIDB_TEST_DATABASE_URL` to a disposable database with `schema.sql` applied and `TEST_SESSION_SECRET` to a temporary 32-character-or-longer secret; test users and session records are removed afterward.

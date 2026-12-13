@@ -33,11 +33,12 @@ const APP_INFO = Object.freeze({
   ],
   motto: '"I can do all things through Christ which strengtheneth me." Philippians 4:13'
 });
-const { db, setSession, clearSession, currentUser, currentRole, ensureLeadershipAssignments, requireRole, requireSettingsAccess, hashPassword, verifyPassword, assertSessionConfig } = require('./_lib/auth');
+const { db, setSession, clearSession, currentUser, currentRole, ensureLeadershipAssignments, ensureSessionSchema, touchSessionActivity, invalidateSession, IDLE_TIMEOUT_MINUTES, IDLE_WARNING_MINUTES, requireRole, requireSettingsAccess, hashPassword, verifyPassword, assertSessionConfig } = require('./_lib/auth');
 const { contributionPaymentFields, contributionMetadataColumns, hasContributionMetadata, contributionSelectFields } = require('./_lib/contributions');
 const { isCurrentAdministrator, requireCurrentAdministrator, assertRoleHoldersDiffer } = require('./_lib/role-management');
 const { ensureLoanRequestSchema } = require('./_lib/loan-requests');
 const { assertCanReviewLoanRequest } = require('./_lib/loan-request-policy');
+const { validateDraft, validateDraftView, validateSaveReason } = require('./_lib/session-state');
 const WRITERS = ['owner', 'admin', 'assistant'];
 const ALL_ROLES = ['owner', 'admin', 'assistant', 'member'];
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(value)); };
@@ -376,9 +377,10 @@ module.exports = async (req, res) => {
   try {
     const route = routeSegments(req);
     const method = req.method.toUpperCase();
-    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); await ensureLeadershipAssignments(); await ensureLoanRequestSchema(db()); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
+    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); await ensureLeadershipAssignments(); await ensureLoanRequestSchema(db()); await ensureSessionSchema(db()); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
     await ensureLeadershipAssignments();
     await ensureLoanRequestSchema(db());
+    await ensureSessionSchema(db());
     const user = await currentUser(req);
     if (route[0] === 'auth' && route[1] === 'setup-owner' && method === 'POST') {
       assertSessionConfig();
@@ -386,7 +388,7 @@ module.exports = async (req, res) => {
       if (password.length < 12 || password.length > 200) throw fail(400, 'Owner password must be at least 12 characters');
       const conn = await db().getConnection();
       try { await conn.beginTransaction(); const [r] = await conn.execute("SELECT id,display_name,role FROM app_users WHERE id='owner' AND username='owner' AND staff_id='867615' AND role='owner' AND is_active=1 AND setup_required=1 AND password_hash IS NULL FOR UPDATE"); if (!r.length) throw fail(409, 'Owner setup is unavailable or has already been completed. Sign in with the configured owner password.');
-        const hash = hashPassword(password); await conn.execute("UPDATE app_users SET password_hash=?,setup_required=0 WHERE id='owner' AND setup_required=1", [hash]); await conn.commit(); const owner={id:'owner',name:r[0].display_name,role:'owner'}; setSession(res,owner); return json(res,201,{user:owner});
+        const hash = hashPassword(password); await conn.execute("UPDATE app_users SET password_hash=?,setup_required=0 WHERE id='owner' AND setup_required=1", [hash]); await conn.commit(); const owner={id:'owner',name:r[0].display_name,role:'owner',member_id:null}; await setSession(res,owner); return json(res,201,{user:owner});
       } catch(e){await conn.rollback();throw e} finally{conn.release()}
     }
     if (route[0] === 'auth' && route[1] === 'login' && method === 'POST') {
@@ -404,12 +406,18 @@ module.exports = async (req, res) => {
         if(rows[0])u={id:rows[0].id,name:rows[0].full_name,role:rows[0].role,member_id:rows[0].member_id,staff_id:rows[0].staff_id,account_number:rows[0].account_number};
       }
       if (!u) throw fail(401,'Invalid sign-in details');
-      setSession(res,u); return json(res,200,{user:u});
+      await setSession(res,u); return json(res,200,{user:u});
     }
-    if (route[0] === 'auth' && route[1] === 'logout' && method === 'POST') { clearSession(res); return json(res,200,{ok:true}); }
-    if (route[0] === 'auth' && route[1] === 'me' && method === 'GET') { if(!user)throw fail(401,'Sign in required'); return json(res,200,{user}); }
+    if (route[0] === 'auth' && route[1] === 'logout' && method === 'POST') { let reason='user_logout';try{const b=await body(req);if(b.reason==='idle_timeout')reason='idle_timeout'}catch{} await invalidateSession(req,reason);clearSession(res); return json(res,200,{ok:true,reason}); }
+    if (route[0] === 'auth' && route[1] === 'me' && method === 'GET') { if(!user)throw fail(401,'Sign in required'); return json(res,200,{user,session:{idle_warning_minutes:IDLE_WARNING_MINUTES,idle_timeout_minutes:IDLE_TIMEOUT_MINUTES}}); }
     if (route[0] === 'auth' && route[1] === 'check-pin' && method === 'POST') { roleCheck(user);const b=await body(req),pin=String(b.pin||'');if(pin.length>128)throw fail(400,'PIN is too long');const stored=parseSetting(await setting('session_pin_hash'));if(!stored)return json(res,200,{ok:true,configured:false,valid:false});return json(res,200,{ok:true,configured:true,valid:verifyPassword(pin,stored)}); }
     if (!user) throw fail(401,'Sign in required');
+
+    if (route[0] === 'session' && route[1] === 'config' && method === 'GET') return json(res,200,{idle_warning_minutes:IDLE_WARNING_MINUTES,idle_timeout_minutes:IDLE_TIMEOUT_MINUTES});
+    if (route[0] === 'session' && route[1] === 'activity' && method === 'POST') { if(!await touchSessionActivity(req,user))throw fail(401,'Session expired due to inactivity'); return json(res,200,{ok:true,expires_in_seconds:IDLE_TIMEOUT_MINUTES*60}); }
+    if (route[0] === 'session' && route[1] === 'autosave' && method === 'GET') { const [rows]=await db().execute('SELECT `active_view`,`draft_state`,`save_reason`,`saved_at` FROM `session_autosaves` WHERE `user_id`=? LIMIT 1',[user.id]);const row=rows[0];if(!row)return json(res,200,{draft:null});let draftState=row.draft_state;if(typeof draftState==='string'){try{draftState=JSON.parse(draftState)}catch{draftState={fields:[],scrollY:0}}}return json(res,200,{draft:{active_view:row.active_view,draft_state:draftState,save_reason:row.save_reason,saved_at:row.saved_at}}); }
+    if (route[0] === 'session' && route[1] === 'autosave' && method === 'POST') { const b=await body(req),view=validateDraftView(b.active_view),draft=validateDraft(b.draft_state),reason=validateSaveReason(b.reason);await db().execute('INSERT INTO `session_autosaves` (`user_id`,`member_id`,`active_view`,`draft_state`,`save_reason`) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE `member_id`=VALUES(`member_id`),`active_view`=VALUES(`active_view`),`draft_state`=VALUES(`draft_state`),`save_reason`=VALUES(`save_reason`),`saved_at`=CURRENT_TIMESTAMP',[user.id,user.member_id||null,view,JSON.stringify(draft),reason]);return json(res,200,{ok:true,saved_at:new Date().toISOString()}); }
+    if (route[0] === 'session' && route[1] === 'autosave' && method === 'DELETE') { await db().execute('DELETE FROM `session_autosaves` WHERE `user_id`=?',[user.id]);return json(res,200,{ok:true}); }
 
     if (route[0] === 'contributions' && method === 'DELETE') return json(res,403,{error:'Contribution records cannot be deleted; use Make corrections instead.'});
 

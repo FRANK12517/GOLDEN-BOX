@@ -15,13 +15,16 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
   const handler = require('../api/[...path]');
   const pool = db();
   let connection;
+  let ownerSessionHash;
   const memberId = crypto.randomUUID();
   const testId = crypto.randomUUID();
   const staffId = `it-${testId}`;
   const accountNumber = `9${crypto.randomInt(0, 1_000_000_000_000).toString().padStart(12, '0')}`;
   const response = { headers: {}, setHeader(name, value) { this.headers[name.toLowerCase()] = value; }, end(body) { this.body = body; } };
-  setSession(response, { id: 'owner' });
+  await setSession(response, { id: 'owner' });
   const cookie = response.headers['set-cookie'].split(';', 1)[0];
+  const claims = JSON.parse(Buffer.from(decodeURIComponent(cookie.slice(cookie.indexOf('=') + 1)).split('.')[0], 'base64url').toString());
+  ownerSessionHash = crypto.createHash('sha256').update(claims.sid).digest('hex');
 
   async function call(method, body, path = '/api/contributions') {
     const res = { statusCode: 200, setHeader(name, value) { this.headers ||= {}; this.headers[name.toLowerCase()] = value; }, end(value) { this.body = value; } };
@@ -75,6 +78,7 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
     assert.equal(listed.status, 200);
     assert.equal(listed.body.items.filter(item => created.includes(item.id)).length, 3);
   } finally {
+    if(ownerSessionHash)await pool.execute('DELETE FROM `app_sessions` WHERE `session_hash`=?',[ownerSessionHash]).catch(()=>{});
     if (connection) {
       await connection.execute('DELETE FROM contribution_corrections WHERE contribution_id IN (SELECT id FROM contributions WHERE member_id=?)', [memberId]).catch(() => {});
       await connection.execute('DELETE FROM contribution_record_guards WHERE contribution_id IN (SELECT id FROM contributions WHERE member_id=?)', [memberId]).catch(() => {});
