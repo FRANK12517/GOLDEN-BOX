@@ -41,5 +41,11 @@ test('bootstrap snapshot reads legacy schemas as cash instead of failing', async
   } };
   const snapshot = await handler.snapshot(pool);
   assert.deepEqual(snapshot.contribs, [{ id: 'legacy-1', mid: 'member-1', amt: '10.00', date: '2026-01-01', note: '', demo: 0, mode: 'CASH', momo_network: null, momo_phone: null, momo_transaction_id: null }]);
+  assert.equal(snapshot.about.ver, require('../package.json').version);
+  assert.equal(snapshot.dev.name, 'FRANKIT CONSULT');
+  assert.equal(snapshot.dev.title, 'Specialist in software development and data analysis');
+  assert.equal(snapshot.dev.org, 'Frank Abban');
+  assert.equal(snapshot.dev.phone, '+233241911273');
+  assert.equal(snapshot.dev.phone2, '+233207530771');
   assert.ok(queries.every(sql => !sql.includes('contribution_mode,momo_network')));
 });

@@ -30,6 +30,12 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
   }
 
   try {
+    const profile = await call('GET', undefined, '/api/profile');
+    assert.equal(profile.status, 200, JSON.stringify(profile.body));
+    assert.equal(profile.body.app_version, require('../package.json').version);
+    assert.equal(profile.body.developer_title, 'Specialist in software development and data analysis');
+    const profileWrite = await call('PATCH', { developer_name: 'Edited by test' }, '/api/profile');
+    assert.equal(profileWrite.status, 403, JSON.stringify(profileWrite.body));
     connection = await pool.getConnection();
     await connection.execute('INSERT INTO members(id,account_number,full_name,normalized_name,staff_id,phone,next_of_kin,role) VALUES(?,?,?,?,?,?,?,?)', [memberId, accountNumber, `Contribution IT ${testId}`, `contribution it ${testId}`, staffId, '0241234567', 'IT Contact', 'member']);
     const created = [];

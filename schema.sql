@@ -255,8 +255,9 @@ INSERT IGNORE INTO app_settings(setting_key,setting_value) VALUES
  ('session_pin_hash',CAST('""' AS JSON)),('currency',CAST('"GHS"' AS JSON)),
  ('account_number_next',CAST('"0000000000001"' AS JSON));
 INSERT IGNORE INTO system_counters(counter_key,counter_value) VALUES ('account_number_sequence',1);
-INSERT IGNORE INTO app_profile(id,app_name,app_version,description,features,developer_name,developer_title,developer_organization,developer_phone,developer_phone2,developer_website,acknowledgements,closing_motto)
-VALUES (1,'FRANKIT CONSULT Golden Box','6.0 (Web Edition)',
- 'Golden Box helps savings groups and staff welfare funds save together, borrow from the group, and share interest fairly.',
- JSON_ARRAY('Member registration','Contributions and notes','Loans with dated top-ups','Interest-first repayments','Monthly buffer and contribution-weighted interest sharing','Statements and take-home reports','Backup, themes, and January reset'),
- 'FRANKIT CONSULT','IT consultancy','Financial and IT solutions for groups and organisations','0241911273','0207530771','',JSON_ARRAY(),'“I can do all things through Christ which strengtheneth me.” Philippians 4:13');
+INSERT INTO app_profile(id,app_name,app_version,description,features,developer_name,developer_title,developer_organization,developer_phone,developer_phone2,developer_website,acknowledgements,closing_motto)
+VALUES (1,'Golden Box','1.0.0',
+ 'Golden Box helps groups manage member savings and contributions, track loans and repayments, share interest fairly, calculate member take-home amounts, maintain a correction audit trail, and prepare reports and statements.',
+ JSON_ARRAY('Member savings and contributions management','Loans and repayments tracking','Interest sharing and take-home calculations','Contribution correction audit trail','Reports and member statements'),
+ 'FRANKIT CONSULT','Specialist in software development and data analysis','Frank Abban','+233241911273','+233207530771','',JSON_ARRAY('Built for groups managing savings and loans together.','Powered by Node.js, TiDB Cloud, and Vercel.','With appreciation to the members and administrators who guide the app’s development.'),'')
+ON DUPLICATE KEY UPDATE app_name=VALUES(app_name),app_version=VALUES(app_version),description=VALUES(description),features=VALUES(features),developer_name=VALUES(developer_name),developer_title=VALUES(developer_title),developer_organization=VALUES(developer_organization),developer_phone=VALUES(developer_phone),developer_phone2=VALUES(developer_phone2),developer_website=VALUES(developer_website),acknowledgements=VALUES(acknowledgements),closing_motto=VALUES(closing_motto);
