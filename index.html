@@ -96,11 +96,11 @@ button:not(:disabled):active{filter:brightness(.92)}
   #mo{align-items:flex-start}
 }
 @media(min-width:1025px){
-  #menuToggle{display:none}
-  nav{top:calc(72px + env(safe-area-inset-top,0px));transform:none}
+  #menuToggle{display:inline-flex}
+  nav{top:calc(72px + env(safe-area-inset-top,0px));transform:translateX(-100%)}
   nav.o{transform:none}
   #sh,#sh.o{display:none}
-  main{width:calc(100% - 260px);max-width:1200px;margin:0 auto 0 260px;padding:24px}
+  main{width:100%;max-width:1200px;margin:0 auto;padding:24px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style><script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script></head><body>
@@ -129,7 +129,8 @@ const tb=(h,rows)=>`<div class="tw"><table><tr>${h.map(x=>`<th${x[0]=='#'?' clas
 const tr=a=>'<tr>'+a.map(x=>typeof x=='number'?`<td class="n">${c(x)}</td>`:`<td>${x}</td>`).join('')+'</tr>';
 function toast(t){const e=$('tt');e.textContent=t;e.style.display='block';clearTimeout(e.t);e.t=setTimeout(()=>e.style.display='none',2200)}
 function ask(msg,fn){$('mb').innerHTML=`<p>${msg}</p><button class="p" id="ok">Confirm</button> <button class="s" onclick="$('mo').classList.remove('o')">Cancel</button>`;$('mo').classList.add('o');$('ok').onclick=()=>{$('mo').classList.remove('o');fn()}}
-function dr(o){const nav=$('nv'),open=o===undefined?!nav.classList.contains('o'):!!o;nav.classList.toggle('o',open);$('sh').classList.toggle('o',open);const b=$('menuToggle');if(b){b.setAttribute('aria-expanded',String(open));b.setAttribute('aria-label',open?'Close navigation menu':'Open navigation menu')}if(open)nav.focus()}
+function dr(o){const nav=$('nv'),open=o===undefined?!nav.classList.contains('o'):!!o;nav.classList.toggle('o',open);$('sh').classList.toggle('o',open);const b=$('menuToggle');if(b){b.setAttribute('aria-expanded',String(open));b.setAttribute('aria-label',open?'Close navigation menu':'Open navigation menu')}if(open)nav.focus();else if(nav.contains(document.activeElement))b?.focus()}
+function navSelect(){dr(0);requestAnimationFrame(()=>{const h=document.getElementById("m").querySelector("h2");if(h){h.tabIndex=-1;h.focus()}})}
 // Interest engine: each tranche charged half rate for its start month if taken 1st–15th, full rate from the 1st of every later month, on its own outstanding balance.
 const cents=v=>Math.round((Number(v)||0)*100),money=v=>Math.round(v)/100;
 function sim(L,upto){upto=upto||today();const t=L.tranches.map(x=>({...x,bal:money(cents(x.amt))}));let ev=[];
@@ -370,7 +371,7 @@ async function importLocal(){let d;try{d=JSON.parse(localStorage.getItem('gb6')|
 function theme(){const t=S.cfg.theme;t=='system'?document.documentElement.removeAttribute('data-theme'):document.documentElement.dataset.theme=t;document.title=S.about.name||'Golden Box'}
 function go(p,keep){V.cur=p=V[p]?p:'home';
  if(!me()){$('nv').innerHTML='';$('m').innerHTML=`<div class="box" style="max-width:380px;margin:40px auto"><div class="hero">${LG()}<p class="motto">${MT}</p></div><h2>Sign in</h2><p class="note">Members sign in with their registered full name and staff ID. The owner signs in with the username owner and the configured password.</p><label><input id="ownerLogin" type="checkbox" style="width:auto" onchange="document.getElementById('ln').disabled=this.checked;document.getElementById('ln').style.display=this.checked?'none':'';document.getElementById('ls').type=this.checked?'password':'text'"> Owner account</label><label id="nameLabel">Full name</label><input id="ln" autocomplete="name"><label id="staffLabel">Staff ID / owner password</label><input id="ls" type="text" autocomplete="off" onkeydown="event.key=='Enter'&&login()"><p class="r" id="le" role="alert"></p><button class="p li" onclick="login()">Sign in</button><details style="margin-top:14px"><summary>First-time owner setup</summary><p class="note">Set a strong owner password once. This only works before setup has been completed.</p><label>New owner password (12+ characters)</label><input id="opw" type="password" autocomplete="new-password"><button class="s" onclick="setupOwner()">Set up owner password</button></details><p id="offlineNote" class="note"></p></div>`;return}
- $('m').innerHTML=V[p]();$('nv').innerHTML=P.map(x=>`<a href="#${x[0]}" class="${x[0]==p?'on':''}" ${x[0]==p?'aria-current="page"':''} onclick="dr(0)">${x[1]}</a>`).join('')+`<p class="note" style="padding:8px 14px;margin:8px 0 0;border-top:1px solid var(--line)">${me().name?esc(me().name)+'<br>':''}${RL[me().role]}</p><a href="#" onclick="logout();return false">Sign out</a>`;if(!keep)scrollTo(0,0);
+ $('m').innerHTML=V[p]();$('nv').innerHTML=P.map(x=>`<a href="#${x[0]}" class="${x[0]==p?'on':''}" ${x[0]==p?'aria-current="page"':''} onclick="navSelect()">${x[1]}</a>`).join('')+`<p class="note" style="padding:8px 14px;margin:8px 0 0;border-top:1px solid var(--line)">${me().name?esc(me().name)+'<br>':''}${RL[me().role]}</p><a href="#" onclick="dr(0);logout();return false">Sign out</a>`;if(!keep)scrollTo(0,0);
  if(keep&&p=='members'){const i=document.querySelector('main>input');i&&(i.focus(),i.setSelectionRange(99,99))}}
 async function setupOwner(){const password=$('opw').value;try{await send('auth/setup-owner','POST',{password});await syncData();toast('Owner password set')}catch(e){$('le').textContent=e.message}}
 async function startApp(){load();try{const r=await api('auth/me');PRINCIPAL=r.user;U=r.user.id==='owner'?'owner':r.user.member_id;await syncData()}catch(e){SERVER=false;PRINCIPAL=null;U=null;S=D0();theme();go(location.hash.slice(1));if(e.status!==401&&$('offlineNote'))$('offlineNote').textContent=e.message}}
