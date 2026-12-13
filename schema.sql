@@ -150,6 +150,16 @@ CREATE TABLE IF NOT EXISTS app_settings (
   PRIMARY KEY (setting_key), CONSTRAINT fk_settings_user FOREIGN KEY (updated_by_user_id) REFERENCES app_users(id)
 ) ENGINE=InnoDB;
 
+CREATE TABLE IF NOT EXISTS leadership_assignments (
+  role_type ENUM('administrator','assistant_administrator') NOT NULL,
+  app_user_id VARCHAR(64) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (role_type),
+  UNIQUE KEY uq_leadership_user (app_user_id),
+  CONSTRAINT fk_leadership_user FOREIGN KEY (app_user_id) REFERENCES app_users(id)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS app_profile (
   id TINYINT UNSIGNED NOT NULL, app_name VARCHAR(160) NOT NULL,
   app_version VARCHAR(80) NOT NULL, description TEXT NOT NULL, features JSON NOT NULL,
@@ -250,7 +260,25 @@ CREATE TABLE IF NOT EXISTS system_counters (
 
 INSERT IGNORE INTO app_users(id,member_id,display_name,username,password_hash,role,setup_required,is_active)
 VALUES ('owner',NULL,'FRANK ABBAN','owner',NULL,'owner',1,1);
-UPDATE app_users SET display_name='FRANK ABBAN',staff_id='867615',role='owner' WHERE id='owner';
+UPDATE app_users SET display_name='FRANK ABBAN',staff_id='867615' WHERE id='owner';
+INSERT IGNORE INTO leadership_assignments(role_type,app_user_id)
+SELECT 'administrator',JSON_UNQUOTE(setting_value) FROM app_settings
+WHERE setting_key='administrator_user_id' AND JSON_TYPE(setting_value)='STRING';
+INSERT IGNORE INTO leadership_assignments(role_type,app_user_id)
+SELECT 'assistant_administrator',JSON_UNQUOTE(setting_value) FROM app_settings
+WHERE setting_key='assistant_administrator_user_id' AND JSON_TYPE(setting_value)='STRING';
+INSERT IGNORE INTO leadership_assignments(role_type,app_user_id) VALUES
+ ('administrator','owner'),('assistant_administrator',NULL);
+UPDATE app_users
+SET role=CASE
+  WHEN id=(SELECT app_user_id FROM leadership_assignments WHERE role_type='administrator') THEN CASE WHEN id='owner' THEN 'owner' ELSE 'admin' END
+  WHEN id=(SELECT app_user_id FROM leadership_assignments WHERE role_type='assistant_administrator') THEN 'assistant'
+  ELSE 'member'
+END
+WHERE role IN ('owner','admin','assistant')
+   OR id IN (SELECT app_user_id FROM leadership_assignments WHERE app_user_id IS NOT NULL);
+UPDATE members AS m LEFT JOIN app_users AS u ON u.member_id=m.id
+SET m.role=CASE WHEN u.role IN ('admin','assistant') THEN u.role ELSE 'member' END;
 INSERT IGNORE INTO app_settings(setting_key,setting_value) VALUES
  ('theme',CAST('"system"' AS JSON)),
  ('session_pin_hash',CAST('""' AS JSON)),('currency',CAST('"GHS"' AS JSON)),
@@ -261,6 +289,7 @@ INSERT IGNORE INTO system_counters(counter_key,counter_value) VALUES ('account_n
 
 CREATE TABLE IF NOT EXISTS role_change_audit (
   id VARCHAR(64) NOT NULL,
+  role_type ENUM('administrator','assistant_administrator') NOT NULL,
   role_changed ENUM('admin','assistant') NOT NULL,
   previous_holder_id VARCHAR(64) NULL,
   previous_holder VARCHAR(320) NOT NULL,
@@ -268,11 +297,26 @@ CREATE TABLE IF NOT EXISTS role_change_audit (
   new_holder VARCHAR(320) NOT NULL,
   changed_by_user_id VARCHAR(64) NOT NULL,
   changed_by VARCHAR(160) NOT NULL,
+  previous_member_id VARCHAR(64) NULL,
+  previous_name VARCHAR(160) NOT NULL DEFAULT 'Unassigned',
+  new_member_id VARCHAR(64) NOT NULL,
+  new_name VARCHAR(160) NOT NULL,
+  changed_by_id VARCHAR(64) NOT NULL,
+  changed_by_name VARCHAR(160) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY idx_role_change_audit_role_time (role_changed,changed_at),
   KEY idx_role_change_audit_actor_time (changed_by_user_id,changed_at)
 ) ENGINE=InnoDB;
+ALTER TABLE role_change_audit ADD COLUMN IF NOT EXISTS previous_member_id VARCHAR(64) NULL;
+ALTER TABLE role_change_audit ADD COLUMN IF NOT EXISTS role_type ENUM('administrator','assistant_administrator') NULL;
+ALTER TABLE role_change_audit ADD COLUMN IF NOT EXISTS previous_name VARCHAR(160) NOT NULL DEFAULT 'Unassigned';
+ALTER TABLE role_change_audit ADD COLUMN IF NOT EXISTS new_member_id VARCHAR(64) NULL;
+ALTER TABLE role_change_audit ADD COLUMN IF NOT EXISTS new_name VARCHAR(160) NULL;
+ALTER TABLE role_change_audit ADD COLUMN IF NOT EXISTS changed_by_id VARCHAR(64) NULL;
+ALTER TABLE role_change_audit ADD COLUMN IF NOT EXISTS changed_by_name VARCHAR(160) NULL;
+ALTER TABLE role_change_audit ADD COLUMN IF NOT EXISTS created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP;
 INSERT INTO app_profile(id,app_name,app_version,description,features,developer_name,developer_title,developer_organization,developer_phone,developer_phone2,developer_website,acknowledgements,closing_motto)
 VALUES (1,'Golden Box','Version 3.0 (Web Edition)',
  'Golden Box helps groups manage member savings and contributions, track loans and repayments, share interest fairly, calculate member take-home amounts, maintain a correction audit trail, and prepare reports and statements.',

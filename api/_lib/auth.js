@@ -3,6 +3,8 @@ const { db } = require('./db');
 
 const COOKIE = 'gb_session';
 const DAY = 7 * 24 * 60 * 60;
+const ADMINISTRATOR_SETTING = 'administrator_user_id';
+const ASSISTANT_ADMINISTRATOR_SETTING = 'assistant_administrator_user_id';
 function secret() {
   if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
     const error = new Error('SESSION_SECRET must contain at least 32 characters');
@@ -43,10 +45,28 @@ async function currentUser(req) {
     `SELECT u.id,u.display_name,u.role,u.member_id,u.is_active,u.staff_id AS owner_staff_id,m.account_number,m.full_name,m.staff_id,m.is_active AS member_active
      FROM app_users u LEFT JOIN members m ON m.id=u.member_id WHERE u.id=? LIMIT 1`, [claims.sub]);
   const u = rows[0];
-  return u && Number(u.is_active) === 1 && (u.member_id == null || Number(u.member_active) === 1) ? {
-    id: u.id, name: u.full_name || u.display_name, role: u.role,
-    member_id: u.member_id, account_number: u.account_number, staff_id: u.staff_id || u.owner_staff_id
-  } : null;
+  if (!u || Number(u.is_active) !== 1 || (u.member_id != null && Number(u.member_active) !== 1)) return null;
+  const principal = { id: u.id, name: u.full_name || u.display_name, role: u.role, member_id: u.member_id, account_number: u.account_number, staff_id: u.staff_id || u.owner_staff_id };
+  principal.role = await currentRole(principal, db());
+  return principal;
+}
+function parseJson(value) { if (typeof value !== 'string') return value; try { return JSON.parse(value); } catch { return value; } }
+async function currentRole(user, executor = db()) {
+  let assignments;
+  try {
+    const [rows] = await executor.execute('SELECT `role_type`,`app_user_id` FROM `leadership_assignments`');
+    assignments = new Map(rows.map(row => [row.role_type, row.app_user_id]));
+    if (assignments.get('administrator') === user.id) return user.id === 'owner' ? 'owner' : 'admin';
+    if (assignments.get('assistant_administrator') === user.id) return 'assistant';
+  } catch (error) {
+    if (error.code !== 'ER_NO_SUCH_TABLE') throw error;
+    const [rows] = await executor.execute('SELECT `setting_key`,`setting_value` FROM `app_settings` WHERE `setting_key` IN (?,?)', [ADMINISTRATOR_SETTING, ASSISTANT_ADMINISTRATOR_SETTING]);
+    assignments = new Map(rows.map(row => [row.setting_key, parseJson(row.setting_value)]));
+    if (assignments.get(ADMINISTRATOR_SETTING) === user.id) return user.id === 'owner' ? 'owner' : 'admin';
+    if (assignments.get(ASSISTANT_ADMINISTRATOR_SETTING) === user.id) return 'assistant';
+  }
+  if (user.role === 'owner' || user.role === 'admin' || user.role === 'assistant') return 'member';
+  return user.role;
 }
 function requireRole(user, roles) {
   if (!user) { const e = new Error('Sign in required'); e.status = 401; throw e; }
@@ -65,4 +85,4 @@ function verifyPassword(password, encoded) {
   const actual = crypto.scryptSync(password, Buffer.from(salt, 'base64url'), expected.length);
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
-module.exports = { db, setSession, clearSession, currentUser, requireRole, hashPassword, verifyPassword, assertSessionConfig };
+module.exports = { db, setSession, clearSession, currentUser, currentRole, requireRole, hashPassword, verifyPassword, assertSessionConfig };
