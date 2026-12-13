@@ -3,6 +3,7 @@ const { db } = require('./db');
 
 const COOKIE = 'gb_session';
 const DAY = 7 * 24 * 60 * 60;
+const SETTINGS_ROLES = Object.freeze(['owner', 'admin', 'assistant']);
 const ADMINISTRATOR_SETTING = 'administrator_user_id';
 const ASSISTANT_ADMINISTRATOR_SETTING = 'assistant_administrator_user_id';
 function secret() {
@@ -73,6 +74,7 @@ function requireRole(user, roles) {
   if (!roles.includes(user.role)) { const e = new Error('Your role cannot perform this action'); e.status = 403; throw e; }
   return user;
 }
+function requireSettingsAccess(user) { return requireRole(user, SETTINGS_ROLES); }
 function hashPassword(password) {
   const salt = crypto.randomBytes(16);
   const derived = crypto.scryptSync(password, salt, 64);
@@ -85,4 +87,4 @@ function verifyPassword(password, encoded) {
   const actual = crypto.scryptSync(password, Buffer.from(salt, 'base64url'), expected.length);
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
-module.exports = { db, setSession, clearSession, currentUser, currentRole, requireRole, hashPassword, verifyPassword, assertSessionConfig };
+module.exports = { db, setSession, clearSession, currentUser, currentRole, requireRole, requireSettingsAccess, SETTINGS_ROLES, hashPassword, verifyPassword, assertSessionConfig };

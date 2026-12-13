@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { REASSIGN_ADMIN_ERROR, isCurrentAdministrator, requireCurrentAdministrator, assertRoleHoldersDiffer } = require('../api/_lib/role-management');
-const { currentRole, requireRole } = require('../api/_lib/auth');
+const { currentRole, requireRole, requireSettingsAccess, SETTINGS_ROLES } = require('../api/_lib/auth');
 
 test('only the assigned owner or administrator can manage role assignments', () => {
   assert.equal(isCurrentAdministrator({ id: 'owner', role: 'owner' }, 'owner'), true);
@@ -18,9 +18,9 @@ test('the Administrator and Assistant Administrator must be different members', 
 });
 
 test('Settings is editable by owner, Administrator and Assistant Administrator only', () => {
-  const allowed = ['owner', 'admin', 'assistant'];
-  for (const role of allowed) assert.doesNotThrow(() => requireRole({ id: role, role }, allowed));
-  assert.throws(() => requireRole({ id: 'registered-member', role: 'member' }, allowed), error => error.status === 403);
+  assert.deepEqual(SETTINGS_ROLES, ['owner', 'admin', 'assistant']);
+  for (const role of SETTINGS_ROLES) assert.doesNotThrow(() => requireSettingsAccess({ id: role, role }));
+  assert.throws(() => requireSettingsAccess({ id: 'registered-member', role: 'member' }), error => error.status === 403);
 });
 
 test('request-time role resolution promotes current holders and immediately demotes stale sessions', async () => {
