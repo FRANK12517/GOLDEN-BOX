@@ -1,0 +1,71 @@
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const test = require('node:test');
+
+const testDatabaseUrl = process.env.TIDB_TEST_DATABASE_URL;
+const testSessionSecret = process.env.TEST_SESSION_SECRET;
+const skipReason = !testDatabaseUrl ? 'TIDB_TEST_DATABASE_URL is not configured' : !testSessionSecret || testSessionSecret.length < 32 ? 'TEST_SESSION_SECRET (32+ characters) is not configured' : false;
+
+test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: skipReason }, async t => {
+  const priorUrl = process.env.DATABASE_URL;
+  const priorSecret = process.env.SESSION_SECRET;
+  process.env.DATABASE_URL = testDatabaseUrl;
+  process.env.SESSION_SECRET = testSessionSecret;
+  const { db, setSession } = require('../api/_lib/auth');
+  const handler = require('../api/[...path]');
+  const pool = db();
+  let connection;
+  const memberId = crypto.randomUUID();
+  const testId = crypto.randomUUID();
+  const staffId = `it-${testId}`;
+  const accountNumber = `9${crypto.randomInt(0, 1_000_000_000_000).toString().padStart(12, '0')}`;
+  const response = { headers: {}, setHeader(name, value) { this.headers[name.toLowerCase()] = value; }, end(body) { this.body = body; } };
+  setSession(response, { id: 'owner' });
+  const cookie = response.headers['set-cookie'].split(';', 1)[0];
+
+  async function call(method, body, path = '/api/contributions') {
+    const res = { statusCode: 200, setHeader(name, value) { this.headers ||= {}; this.headers[name.toLowerCase()] = value; }, end(value) { this.body = value; } };
+    await handler({ method, url: path, headers: { cookie }, body }, res);
+    return { status: res.statusCode, body: JSON.parse(res.body || '{}') };
+  }
+
+  try {
+    connection = await pool.getConnection();
+    await connection.execute('INSERT INTO members(id,account_number,full_name,normalized_name,staff_id,phone,next_of_kin,role) VALUES(?,?,?,?,?,?,?,?)', [memberId, accountNumber, `Contribution IT ${testId}`, `contribution it ${testId}`, staffId, '0241234567', 'IT Contact', 'member']);
+    const created = [];
+    for (const input of [
+      { amount: '10.00', date: '2026-01-05', contribution_mode: 'CASH', momo_network: 'MTN', momo_phone: '0241234567', momo_transaction_id: 'must-be-cleared' },
+      { amount: '11.00', date: '2026-01-06', contribution_mode: 'MOBILE_MONEY', momo_network: 'MTN', momo_phone: '024 123 4567', momo_transaction_id: `MTN-${testId}` },
+      { amount: '12.00', date: '2026-01-07', contribution_mode: 'MOBILE_MONEY', momo_network: 'TELECEL', momo_phone: '+233241234567', momo_transaction_id: `TEL-${testId}` }
+    ]) {
+      const result = await call('POST', { ...input, member_id: memberId });
+      assert.equal(result.status, 201, JSON.stringify(result.body));
+      created.push(result.body.id);
+    }
+    const [rows] = await connection.execute('SELECT contribution_mode,momo_network,momo_phone,momo_transaction_id FROM contributions WHERE id IN (?,?,?) ORDER BY contribution_date', created);
+    assert.deepEqual(rows.map(row => [row.contribution_mode, row.momo_network, row.momo_phone, row.momo_transaction_id]), [
+      ['CASH', null, null, null],
+      ['MOBILE_MONEY', 'MTN', '0241234567', `MTN-${testId}`],
+      ['MOBILE_MONEY', 'TELECEL', '+233241234567', `TEL-${testId}`]
+    ]);
+    const bootstrap = await call('GET', undefined, '/api/bootstrap');
+    assert.equal(bootstrap.status, 200, JSON.stringify(bootstrap.body));
+    assert.deepEqual(bootstrap.body.data.contribs.filter(item => created.includes(item.id)).map(item => item.mode), ['CASH', 'MOBILE_MONEY', 'MOBILE_MONEY']);
+    const patched = await call('PATCH', { amount: '13.00', contribution_mode: 'CASH', momo_transaction_id: 'stale-value' }, `/api/contributions/${created[1]}`);
+    assert.equal(patched.status, 200, JSON.stringify(patched.body));
+    const [updated] = await connection.execute('SELECT contribution_mode,momo_network,momo_phone,momo_transaction_id FROM contributions WHERE id=?', [created[1]]);
+    assert.deepEqual([updated[0].contribution_mode, updated[0].momo_network, updated[0].momo_phone, updated[0].momo_transaction_id], ['CASH', null, null, null]);
+    const listed = await call('GET');
+    assert.equal(listed.status, 200);
+    assert.equal(listed.body.items.filter(item => created.includes(item.id)).length, 3);
+  } finally {
+    if (connection) {
+      await connection.execute('DELETE FROM contributions WHERE member_id=?', [memberId]).catch(() => {});
+      await connection.execute('DELETE FROM members WHERE id=?', [memberId]).catch(() => {});
+      connection.release();
+    }
+    await pool.end();
+    if (priorUrl === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = priorUrl;
+    if (priorSecret === undefined) delete process.env.SESSION_SECRET; else process.env.SESSION_SECRET = priorSecret;
+  }
+});

@@ -40,6 +40,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_app_users_staff_id ON app_users(staff_id);
 CREATE TABLE IF NOT EXISTS contributions (
   id VARCHAR(64) NOT NULL, member_id VARCHAR(64) NOT NULL,
   amount DECIMAL(12,2) NOT NULL, contribution_date DATE NOT NULL,
+  contribution_mode ENUM('CASH','MOBILE_MONEY') NOT NULL DEFAULT 'CASH',
+  momo_network ENUM('MTN','TELECEL') NULL, momo_phone VARCHAR(20) NULL, momo_transaction_id VARCHAR(120) NULL,
   note VARCHAR(500) NOT NULL DEFAULT '', is_demo TINYINT(1) NOT NULL DEFAULT 0,
   created_by_user_id VARCHAR(64) NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -49,6 +51,10 @@ CREATE TABLE IF NOT EXISTS contributions (
   CONSTRAINT fk_contributions_member FOREIGN KEY (member_id) REFERENCES members(id),
   CONSTRAINT fk_contributions_user FOREIGN KEY (created_by_user_id) REFERENCES app_users(id)
 ) ENGINE=InnoDB;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS contribution_mode ENUM('CASH','MOBILE_MONEY') NOT NULL DEFAULT 'CASH';
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS momo_network ENUM('MTN','TELECEL') NULL;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS momo_phone VARCHAR(20) NULL;
+ALTER TABLE contributions ADD COLUMN IF NOT EXISTS momo_transaction_id VARCHAR(120) NULL;
 
 CREATE TABLE IF NOT EXISTS loans (
   id VARCHAR(64) NOT NULL, member_id VARCHAR(64) NOT NULL,
@@ -140,12 +146,18 @@ CREATE TABLE IF NOT EXISTS year_archives (
 CREATE TABLE IF NOT EXISTS archive_contributions (
   id VARCHAR(64) NOT NULL, archive_id VARCHAR(64) NOT NULL, original_contribution_id VARCHAR(64) NULL,
   member_id VARCHAR(64) NOT NULL, amount DECIMAL(12,2) NOT NULL, contribution_date DATE NOT NULL,
-  note VARCHAR(500) NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  note VARCHAR(500) NOT NULL DEFAULT '', contribution_mode ENUM('CASH','MOBILE_MONEY') NOT NULL DEFAULT 'CASH',
+  momo_network ENUM('MTN','TELECEL') NULL, momo_phone VARCHAR(20) NULL, momo_transaction_id VARCHAR(120) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id), KEY idx_archive_contributions (archive_id,member_id),
   CONSTRAINT fk_archive_contrib_archive FOREIGN KEY (archive_id) REFERENCES year_archives(id),
   CONSTRAINT fk_archive_contrib_member FOREIGN KEY (member_id) REFERENCES members(id)
 ) ENGINE=InnoDB;
+ALTER TABLE archive_contributions ADD COLUMN IF NOT EXISTS contribution_mode ENUM('CASH','MOBILE_MONEY') NOT NULL DEFAULT 'CASH';
+ALTER TABLE archive_contributions ADD COLUMN IF NOT EXISTS momo_network ENUM('MTN','TELECEL') NULL;
+ALTER TABLE archive_contributions ADD COLUMN IF NOT EXISTS momo_phone VARCHAR(20) NULL;
+ALTER TABLE archive_contributions ADD COLUMN IF NOT EXISTS momo_transaction_id VARCHAR(120) NULL;
 
 CREATE TABLE IF NOT EXISTS archive_loans (
   id VARCHAR(64) NOT NULL, archive_id VARCHAR(64) NOT NULL, original_loan_id VARCHAR(64) NULL,

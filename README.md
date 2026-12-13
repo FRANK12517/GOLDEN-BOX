@@ -8,6 +8,8 @@ Run `schema.sql` in the TiDB Cloud SQL Editor for the `golden-box-prod` cluster 
 
 TiDB disables `CHECK` enforcement by default. The backend validates account numbers, positive monetary inputs, buffer ranges, and dates regardless. If your TiDB Cloud SQL user is allowed to change the cluster variable and you want SQL-level checks enforced too, run `SET GLOBAL tidb_enable_check_constraint = ON` before applying the schema.
 
+The schema also adds contribution mode and Mobile Money detail columns to `contributions` and `archive_contributions`. Re-run `schema.sql` before deploying this version; the `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations keep existing rows and default them to `CASH`.
+
 ## 2. Configure Vercel
 
 Add these **server-side** environment variables to the Vercel project (Production, Preview, and Development as appropriate):
@@ -61,4 +63,8 @@ The catch-all handler implements health, auth/session, bootstrap, members, contr
 
 `POST /api/migrate-local` imports a JSON body shaped as `{ "data": <contents of localStorage key gb6> }`. It is owner-only. The browser reads `gb6` only after the user chooses the explicit import action; it is never used to validate credentials or as the live data source. The API uses idempotent inserts and uniqueness constraints to skip records already imported. Keep the browser’s local data until the import count and resulting statements have been reviewed.
 
+Contribution records use `contribution_mode` (`CASH` or `MOBILE_MONEY`) with nullable `momo_network`, `momo_phone`, and `momo_transaction_id`. `POST /api/contributions` creates records, `PATCH /api/contributions/:id` edits them, and `GET /api/contributions` plus `/api/bootstrap` return the payment details. Cash writes always clear all Mobile Money fields.
+
 The seeded owner may also sign in with `{"name":"FRANK ABBAN","staff_id":"867615","password":"..."}` after setup. Do not insert a plain-text password into SQL. Invalid owner passwords return `401`; attempts before initial setup return `428`; non-owner mutation attempts return `403`; malformed amounts or dates return `400`; overpayments return `400` or `409`. Successful writes are followed by a fresh `/api/bootstrap` read in the UI. Repayment bounds and interest-first allocation are calculated by the API in integer cents. January close computes closed loans and interest shares from database rows inside its transaction; client-supplied share values are ignored.
+
+`npm test` runs contribution validation tests and optional TiDB integration checks. For the contribution API persistence test, set `TIDB_TEST_DATABASE_URL` to a disposable database with `schema.sql` applied and `TEST_SESSION_SECRET` to a temporary 32-character-or-longer secret. The integration test creates and removes a uniquely named test member and its contributions.
