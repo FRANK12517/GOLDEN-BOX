@@ -19,4 +19,22 @@ function contributionPaymentFields(input = {}, existing = {}) {
   return { contribution_mode: mode, momo_network: network, momo_phone: phone, momo_transaction_id: transactionId };
 }
 
-module.exports = { contributionPaymentFields };
+async function contributionMetadataColumns(executor, table = 'contributions') {
+  if (!['contributions', 'archive_contributions'].includes(table)) throw new Error('Unsupported contribution metadata table');
+  const [rows] = await executor.query(`SHOW COLUMNS FROM \`${table}\``);
+  return new Set(rows.map(row => row.Field));
+}
+
+const hasContributionMetadata = columns => ['contribution_mode', 'momo_network', 'momo_phone', 'momo_transaction_id'].every(column => columns.has(column));
+
+function contributionSelectFields(columns) {
+  const fields = [
+    ['contribution_mode', 'mode', "'CASH'"],
+    ['momo_network', 'momo_network', 'NULL'],
+    ['momo_phone', 'momo_phone', 'NULL'],
+    ['momo_transaction_id', 'momo_transaction_id', 'NULL']
+  ];
+  return fields.map(([column, alias, fallback]) => `${columns.has(column) ? `\`${column}\`` : fallback} AS \`${alias}\``).join(',');
+}
+
+module.exports = { contributionPaymentFields, contributionMetadataColumns, hasContributionMetadata, contributionSelectFields };

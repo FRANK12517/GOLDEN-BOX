@@ -8,7 +8,7 @@ Run `schema.sql` in the TiDB Cloud SQL Editor for the `golden-box-prod` cluster 
 
 TiDB disables `CHECK` enforcement by default. The backend validates account numbers, positive monetary inputs, buffer ranges, and dates regardless. If your TiDB Cloud SQL user is allowed to change the cluster variable and you want SQL-level checks enforced too, run `SET GLOBAL tidb_enable_check_constraint = ON` before applying the schema.
 
-The schema also adds contribution mode and Mobile Money detail columns to `contributions` and `archive_contributions`. Re-run `schema.sql` before deploying this version; the `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations keep existing rows and default them to `CASH`.
+The schema also adds contribution mode and Mobile Money detail columns to `contributions` and `archive_contributions`. Re-run `schema.sql` before deploying this version; the `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` migrations keep existing rows and default them to `CASH`. The API can still bootstrap and accept Cash contributions against the legacy columns, but Mobile Money writes return `503 SCHEMA_MIGRATION_REQUIRED` until the migration has been applied.
 
 ## 2. Configure Vercel
 
