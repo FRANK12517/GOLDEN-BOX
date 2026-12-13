@@ -90,6 +90,10 @@ a,summary{touch-action:manipulation}
 .tkbar h2{margin:0}
 .tkbar>div{display:grid;grid-template-columns:minmax(0,1fr);width:100%;gap:8px}
 .tkbar button{margin:0}
+.developer-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+.developer-flyer{display:flex;justify-content:center;min-width:0}
+.developer-flyer img{display:block;width:min(100%,360px);height:auto;max-height:720px;object-fit:contain;border-radius:8px}
+.developer-copy{min-width:0}
 @media(min-width:640px){
   header{gap:12px;padding-top:12px;padding-bottom:12px}
   header img{width:48px;height:48px}
@@ -104,6 +108,8 @@ a,summary{touch-action:manipulation}
   .tkbar>div{display:flex;flex-wrap:wrap;width:auto}
 }
 @media(min-width:768px){
+  .developer-layout{grid-template-columns:minmax(220px,.9fr) minmax(0,1.1fr);gap:24px}
+  .developer-flyer img{width:100%;max-width:420px}
   main{padding:24px}
   .k{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
   #mo{align-items:center}
@@ -254,7 +260,13 @@ settings(){if(!['owner','admin','assistant'].includes(me()?.role))return`<h2>Set
  <div class="box"><h3 style="margin-top:0">Session lock</h3><label>PIN (leave blank to remove the PIN)</label><input id="pin" type="password" inputmode="numeric" value=""><button class="p" onclick="S.cfg.pin=$('pin').value;up('PIN saved',true)">Save PIN</button> <button class="s" onclick="lock()">Lock now</button></div>
  <div class="box"><h3 style="margin-top:0">Demo and data</h3><button class="s" onclick="importLocal()">Import Local Data (gb6)</button><p class="note">Imports this browser’s saved records into TiDB. Existing matching records are skipped.</p><button class="s" onclick="ask('Add the demo set? Real records and the archive are not touched. Existing demo rows are skipped.',demo)">Load demo data</button>
  <label>Backup</label><p class="note">Your records are not shown on screen. Copy a backup to keep it safe, and paste one back to restore.</p><button class="s" onclick="bkCopy()">Copy backup</button> <button class="s" onclick="$('bkw').style.display='block'">Restore from backup</button><div id="bkw" style="display:none;margin-top:8px"><textarea id="bk" rows="3" placeholder="Paste your backup here"></textarea><button class="p" onclick="bkRestore()">Restore now</button></div></div>`},
-about(){const bullets=items=>`<ul style="padding-left:22px;margin:8px 0 16px">${items.map(item=>`<li style="display:list-item;margin:0 0 8px">${esc(item)}</li>`).join('')}</ul>`;return`<h2>About & developer</h2><div class="box"><div class="hero">${LG()}<p class="motto">${MT}</p></div><h3 style="margin-top:0">DEVELOPED BY: FRANKIT CONSULT</h3><p><b>APPLICATION:</b> Golden Box</p><p class="note"><b>${ABOUT_VERSION}</b></p><h3>What it does</h3>${bullets(ABOUT_FEATURES)}</div><div class="box"><h3 style="margin-top:0">Developer</h3><p><b>FRANKIT CONSULT</b></p><p>We provide reliable IT and financial solutions for groups and organisations. From systems and support to financial tools and strategy, we help organisations run efficiently, make better decisions, and build for long-term success.</p><p>Frank Abban</p><p>Phone: <a href="tel:0241911273">Call 0241911273</a> or <a href="https://wa.me/233207530771" target="_blank" rel="noopener">WhatsApp 0207530771</a></p><h3>Acknowledgements</h3>${bullets(ABOUT_ACKS)}<p class="note"><i>"I can do all things through Christ which strengtheneth me." Philippians 4:13</i></p></div>`}
+about(){
+ const bullets=items=>`<ul style="padding-left:22px;margin:8px 0 16px">${items.map(item=>`<li style="display:list-item;margin:0 0 8px">${esc(item)}</li>`).join('')}</ul>`;
+ return`<h2>About & developer</h2>
+ <div class="box"><div class="hero">${LG()}<p class="motto">${MT}</p></div><h3 style="margin-top:0">DEVELOPED BY: FRANKIT CONSULT</h3><p><b>APPLICATION:</b> Golden Box</p><p class="note"><b>${ABOUT_VERSION}</b></p><h3>What it does</h3>${bullets(ABOUT_FEATURES)}</div>
+ <div class="box"><div class="developer-layout"><div class="developer-flyer"><img src="assets/frankit-consult-flyer.png" alt="FRANKIT CONSULT services flyer"></div><div class="developer-copy"><h3 style="margin-top:0">Developer</h3><p><b>FRANKIT CONSULT</b></p><p>We provide reliable IT and financial solutions for groups and organisations. From systems and support to financial tools and strategy, we help organisations run efficiently, make better decisions, and build for long-term success.</p><p>Frank Abban</p><p>Phone: <a href="tel:0241911273">Call 0241911273</a> or <a href="https://wa.me/233207530771" target="_blank" rel="noopener">WhatsApp 0207530771</a></p></div></div>
+ <h3>Acknowledgements</h3>${bullets(ABOUT_ACKS)}<p class="note"><i>"I can do all things through Christ which strengtheneth me." Philippians 4:13</i></p></div>`
+}
 };
 /* ================= TAKE HOME (separate module; Interest sharing is untouched) =================
    computeTakeHomeReport(input) is PURE: it reads only its argument, never S, the DOM or the clock.
