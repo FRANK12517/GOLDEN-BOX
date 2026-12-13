@@ -254,8 +254,25 @@ UPDATE app_users SET display_name='FRANK ABBAN',staff_id='867615',role='owner' W
 INSERT IGNORE INTO app_settings(setting_key,setting_value) VALUES
  ('theme',CAST('"system"' AS JSON)),
  ('session_pin_hash',CAST('""' AS JSON)),('currency',CAST('"GHS"' AS JSON)),
- ('account_number_next',CAST('"0000000000001"' AS JSON));
+ ('account_number_next',CAST('"0000000000001"' AS JSON)),
+ ('administrator_user_id',CAST('"owner"' AS JSON)),
+ ('assistant_administrator_user_id',CAST('null' AS JSON));
 INSERT IGNORE INTO system_counters(counter_key,counter_value) VALUES ('account_number_sequence',1);
+
+CREATE TABLE IF NOT EXISTS role_change_audit (
+  id VARCHAR(64) NOT NULL,
+  role_changed ENUM('admin','assistant') NOT NULL,
+  previous_holder_id VARCHAR(64) NULL,
+  previous_holder VARCHAR(320) NOT NULL,
+  new_holder_id VARCHAR(64) NOT NULL,
+  new_holder VARCHAR(320) NOT NULL,
+  changed_by_user_id VARCHAR(64) NOT NULL,
+  changed_by VARCHAR(160) NOT NULL,
+  changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_role_change_audit_role_time (role_changed,changed_at),
+  KEY idx_role_change_audit_actor_time (changed_by_user_id,changed_at)
+) ENGINE=InnoDB;
 INSERT INTO app_profile(id,app_name,app_version,description,features,developer_name,developer_title,developer_organization,developer_phone,developer_phone2,developer_website,acknowledgements,closing_motto)
 VALUES (1,'Golden Box','Version 3.0 (Web Edition)',
  'Golden Box helps groups manage member savings and contributions, track loans and repayments, share interest fairly, calculate member take-home amounts, maintain a correction audit trail, and prepare reports and statements.',

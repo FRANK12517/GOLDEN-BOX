@@ -35,6 +35,7 @@ const APP_INFO = Object.freeze({
 });
 const { db, setSession, clearSession, currentUser, requireRole, hashPassword, verifyPassword, assertSessionConfig } = require('./_lib/auth');
 const { contributionPaymentFields, contributionMetadataColumns, hasContributionMetadata, contributionSelectFields } = require('./_lib/contributions');
+const { isCurrentAdministrator, requireCurrentAdministrator, assertRoleHoldersDiffer } = require('./_lib/role-management');
 const WRITERS = ['owner', 'admin', 'assistant'];
 const ALL_ROLES = ['owner', 'admin', 'assistant', 'member'];
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(value)); };
@@ -81,6 +82,46 @@ function routeSegments(req) {
 }
 async function setting(key) { const [r] = await db().execute('SELECT setting_value FROM app_settings WHERE setting_key=?', [key]); return r[0] ? r[0].setting_value : null; }
 function parseSetting(value) { if (typeof value !== 'string') return value; try { return JSON.parse(value); } catch { return value; } }
+const ADMINISTRATOR_SETTING = 'administrator_user_id';
+const ASSISTANT_ADMINISTRATOR_SETTING = 'assistant_administrator_user_id';
+async function roleAssignments(executor, lock = false, changedBy = null) {
+  const keys = [ADMINISTRATOR_SETTING, ASSISTANT_ADMINISTRATOR_SETTING];
+  const suffix = lock ? ' FOR UPDATE' : '';
+  const [rows] = await executor.execute(`SELECT \`setting_key\`,\`setting_value\` FROM \`app_settings\` WHERE \`setting_key\` IN (?,?)${suffix}`, keys);
+  const stored = new Map(rows.map(row => [row.setting_key, parseSetting(row.setting_value)]));
+  let administratorId = stored.has(ADMINISTRATOR_SETTING) ? stored.get(ADMINISTRATOR_SETTING) : null;
+  let assistantAdministratorId = stored.has(ASSISTANT_ADMINISTRATOR_SETTING) ? stored.get(ASSISTANT_ADMINISTRATOR_SETTING) : null;
+  if (!stored.has(ADMINISTRATOR_SETTING)) {
+    const [owners] = await executor.execute("SELECT `id` FROM `app_users` WHERE `id`='owner' AND `is_active`=1 LIMIT 1");
+    let admins = owners;
+    if (!admins.length) [admins] = await executor.execute("SELECT u.`id` FROM `app_users` AS u JOIN `members` AS m ON m.`id`=u.`member_id` WHERE u.`role`='admin' AND u.`is_active`=1 AND m.`is_active`=1 ORDER BY u.`created_at`,u.`id` LIMIT 1");
+    administratorId = admins[0]?.id || null;
+  }
+  if (!stored.has(ASSISTANT_ADMINISTRATOR_SETTING)) {
+    const [assistants] = await executor.execute("SELECT u.`id` FROM `app_users` AS u JOIN `members` AS m ON m.`id`=u.`member_id` WHERE u.`role`='assistant' AND u.`is_active`=1 AND m.`is_active`=1 ORDER BY u.`created_at`,u.`id` LIMIT 1");
+    assistantAdministratorId = assistants[0]?.id || null;
+  }
+  if (lock) {
+    for (const [key, value] of [[ADMINISTRATOR_SETTING, administratorId], [ASSISTANT_ADMINISTRATOR_SETTING, assistantAdministratorId]]) {
+      await executor.execute('INSERT IGNORE INTO `app_settings` (`setting_key`,`setting_value`,`updated_by_user_id`) VALUES (?,?,?)', [key, JSON.stringify(value), changedBy]);
+    }
+    const [locked] = await executor.execute('SELECT `setting_key`,`setting_value` FROM `app_settings` WHERE `setting_key` IN (?,?) FOR UPDATE', keys);
+    const values = new Map(locked.map(row => [row.setting_key, parseSetting(row.setting_value)]));
+    administratorId = values.get(ADMINISTRATOR_SETTING) || null;
+    assistantAdministratorId = values.get(ASSISTANT_ADMINISTRATOR_SETTING) || null;
+  }
+  const holder = async userId => {
+    if (!userId) return null;
+    const [users] = await executor.execute('SELECT u.`id`,u.`display_name`,u.`role`,u.`member_id`,u.`staff_id` AS `user_staff_id`,m.`full_name`,m.`staff_id`,m.`account_number` FROM `app_users` AS u LEFT JOIN `members` AS m ON m.`id`=u.`member_id` WHERE u.`id`=? AND u.`is_active`=1 AND (u.`member_id` IS NULL OR m.`is_active`=1) LIMIT 1', [userId]);
+    const u = users[0];
+    return u ? { id: u.id, name: u.full_name || u.display_name, role: u.role, member_id: u.member_id, staff_id: u.staff_id || u.user_staff_id || null, account_number: u.account_number || null } : null;
+  };
+  return { administrator: await holder(administratorId), assistantAdministrator: await holder(assistantAdministratorId) };
+}
+function roleAssignmentPayload(assignments) {
+  const publicHolder = holder => holder && ({ id: holder.id, member_id: holder.member_id, name: holder.name, staff_id: holder.staff_id, account_number: holder.account_number });
+  return { canManage: true, administrator: publicHolder(assignments.administrator), assistantAdministrator: publicHolder(assignments.assistantAdministrator) };
+}
 async function snapshot(p = db()) {
   const [members] = await p.query("SELECT id,account_number AS acct,full_name AS name,staff_id AS staff,next_of_kin AS kin,phone,role,is_demo AS demo FROM members WHERE is_active=1 ORDER BY full_name");
   const contributionColumns = await contributionMetadataColumns(p);
@@ -142,8 +183,8 @@ async function createMember(payload, actor) {
   const name = String(payload.name || '').trim().replace(/\s+/g, ' '), staff = String(payload.staff_id || payload.staff || '').trim();
   const phone = String(payload.phone || '').trim(), kin = String(payload.next_of_kin || payload.kin || '').trim();
   if (!name || name.length > 160 || !staff || staff.length > 100 || !phone || phone.length > 40 || !kin || kin.length > 160) throw fail(400, 'Name, staff ID, phone, and next of kin are required');
-  const role = ['member', 'assistant', 'admin'].includes(payload.role) ? payload.role : 'member';
-  if (actor && !(actor.role === 'owner' ? ['member','assistant','admin'] : actor.role === 'admin' ? ['member','assistant'] : ['member']).includes(role)) throw fail(403, 'You cannot assign that role');
+  if (payload.role && payload.role !== 'member') throw fail(403, 'Register the person as a member first, then use Settings role reassignment.');
+  const role = 'member';
   const conn = await db().getConnection();
   try {
     await conn.beginTransaction();
@@ -265,10 +306,10 @@ module.exports = async (req, res) => {
 
     if (route[0] === 'contributions' && method === 'DELETE') return json(res,403,{error:'Contribution records cannot be deleted; use Make corrections instead.'});
 
-    if (route[0] === 'bootstrap' && method === 'GET') { roleCheck(user,ALL_ROLES); const data=await snapshot(); if(user.role==='member'){data.members=data.members.filter(x=>x.id===user.member_id);data.contribs=data.contribs.filter(x=>x.mid===user.member_id);data.loans=data.loans.filter(x=>x.mid===user.member_id);data.archive=data.archive.map(a=>({...a,contribs:a.contribs.filter(x=>x.mid===user.member_id),loans:a.loans.filter(x=>x.mid===user.member_id),share:Object.fromEntries(Object.entries(a.share).filter(([mid])=>mid===user.member_id))}));data.trash=[];data.corrections=[];}else if(!WRITERS.includes(user.role)){data.trash=[];data.corrections=[];} return json(res,200,{user,data}); }
+    if (route[0] === 'bootstrap' && method === 'GET') { roleCheck(user,ALL_ROLES); const data=await snapshot(),assignments=await roleAssignments(db());if(user.role==='member'){data.members=data.members.filter(x=>x.id===user.member_id);data.contribs=data.contribs.filter(x=>x.mid===user.member_id);data.loans=data.loans.filter(x=>x.mid===user.member_id);data.archive=data.archive.map(a=>({...a,contribs:a.contribs.filter(x=>x.mid===user.member_id),loans:a.loans.filter(x=>x.mid===user.member_id),share:Object.fromEntries(Object.entries(a.share).filter(([mid])=>mid===user.member_id))}));data.trash=[];data.corrections=[];}else if(!WRITERS.includes(user.role)){data.trash=[];data.corrections=[];}data.roleAssignments=isCurrentAdministrator(user,assignments.administrator?.id)?roleAssignmentPayload(assignments):null; return json(res,200,{user,data}); }
     if (route[0] === 'members' && route.length === 1 && method === 'POST') { roleCheck(user); const result=await createMember(await body(req),user); return json(res,201,result); }
     if (route[0] === 'members' && route[1] === 'by-staff' && route[2] && method === 'GET') { roleCheck(user,ALL_ROLES);if(user.role==='member'&&user.staff_id!==route[2])throw fail(403,'Members may look up only their own record');const [r]=await db().execute('SELECT id,full_name AS name,staff_id,phone,next_of_kin,account_number,role FROM members WHERE staff_id=? AND is_active=1 LIMIT 1',[route[2]]); return r[0]?json(res,200,r[0]):json(res,404,{error:'Member not found'}); }
-    if (route[0] === 'members' && route[1] && method === 'PATCH') { roleCheck(user); const b=await body(req), [old]=await db().execute('SELECT * FROM members WHERE id=?',[route[1]]); if(!old.length)throw fail(404,'Member not found'); const m=old[0];if(user.member_id===m.id)throw fail(403,'You cannot change your own member role or profile'); const name=String(b.name??m.full_name).trim().replace(/\s+/g,' '),staff=String(b.staff_id??m.staff_id).trim(), phone=String(b.phone??m.phone).trim(),kin=String(b.next_of_kin??m.next_of_kin).trim(),role=b.role??m.role;
+    if (route[0] === 'members' && route[1] && method === 'PATCH') { roleCheck(user); const b=await body(req), [old]=await db().execute('SELECT * FROM members WHERE id=?',[route[1]]); if(!old.length)throw fail(404,'Member not found'); const m=old[0];if(user.member_id===m.id)throw fail(403,'You cannot change your own member role or profile');if(b.role!==undefined&&b.role!==m.role)throw fail(403,'Administrator roles can only be changed in Settings by the current Administrator'); const name=String(b.name??m.full_name).trim().replace(/\s+/g,' '),staff=String(b.staff_id??m.staff_id).trim(), phone=String(b.phone??m.phone).trim(),kin=String(b.next_of_kin??m.next_of_kin).trim(),role=m.role;
       if(!name||name.length>160||!staff||staff.length>100||!phone||phone.length>40||!kin||kin.length>160||!['admin','assistant','member'].includes(role))throw fail(400,'Invalid member fields'); if(user.role==='admin'&&(role==='admin'||m.role==='admin'))throw fail(403,'Administrators cannot edit administrator roles'); if(user.role==='assistant'&&(role!=='member'||m.role!=='member'))throw fail(403,'Assistant administrators may edit member roles only');
       const c=await db().getConnection(); try{await c.beginTransaction();await c.execute('UPDATE members SET full_name=?,normalized_name=?,staff_id=?,phone=?,next_of_kin=?,role=? WHERE id=?',[name,norm(name),staff,phone,kin,role,route[1]]);await c.execute('UPDATE app_users SET display_name=?,username=?,role=? WHERE member_id=?',[name,staff.toLowerCase(),role,route[1]]);await c.commit();}catch(e){await c.rollback();if(e.code==='ER_DUP_ENTRY')throw fail(409,'Name or staff ID already in use');throw e}finally{c.release()} return json(res,200,{id:route[1],name,staff_id:staff,phone,next_of_kin:kin,account_number:m.account_number,role}); }
     if(route[0]==='contributions'&&route[1]==='corrections'&&method==='GET'){roleCheck(user,WRITERS);const [items]=await db().execute('SELECT id,contribution_id,previous_values,corrected_values,error_description,correction_type,correction_note,actor_role,actor_name,actor_id,created_at FROM contribution_corrections ORDER BY created_at DESC LIMIT 500');return json(res,200,{items});}
@@ -299,6 +340,44 @@ module.exports = async (req, res) => {
     if(route[0]==='loans'&&route[1]&&route[2]==='repayments'&&route[3]&&route[4]==='restore'&&method==='POST'){roleCheck(user,['owner']);return restoreLoanItem(res,user,route[3],'repayment');}
     if(route[0]==='loans'&&route[1]&&route[2]==='tranches'&&route[3]&&method==='DELETE')return deleteLoanItem(res,user,route[1],route[3],'loan_tranche');
     if(route[0]==='loans'&&route[1]&&route[2]==='repayments'&&route[3]&&method==='DELETE')return deleteLoanItem(res,user,route[1],route[3],'repayment');
+    if(route[0]==='settings'&&route[1]==='role-assignments'&&method==='GET'){const assignments=await roleAssignments(db());requireCurrentAdministrator(user,assignments.administrator?.id);return json(res,200,{roleAssignments:roleAssignmentPayload(assignments)});}
+    if(route[0]==='settings'&&route[1]==='reassign-role'&&method==='POST'){
+      const c=await db().getConnection();let result;
+      try{
+        await c.beginTransaction();
+        const currentAssignments=await roleAssignments(c);
+        requireCurrentAdministrator(user,currentAssignments.administrator?.id);
+        const assignments=await roleAssignments(c,true,user?.id||null);
+        requireCurrentAdministrator(user,assignments.administrator?.id);
+        const b=await body(req),role=String(b.role||''),memberId=intId(b.member_id);
+        if(!['admin','assistant'].includes(role))throw fail(400,'Role must be admin or assistant');
+        assertRoleHoldersDiffer(memberId,role==='admin'?assignments.assistantAdministrator?.member_id:assignments.administrator?.member_id);
+        const [members]=await c.execute('SELECT m.`id`,m.`full_name`,m.`staff_id`,m.`account_number`,m.`role` AS `member_role`,u.`id` AS `user_id`,u.`role` AS `user_role`,u.`is_active` AS `user_active` FROM `members` AS m LEFT JOIN `app_users` AS u ON u.`member_id`=m.`id` WHERE m.`id`=? AND m.`is_active`=1 FOR UPDATE',[memberId]);
+        if(!members.length)throw fail(404,'Select an active registered member');
+        const target=members[0];let targetUserId=target.user_id;
+        if(targetUserId&&Number(target.user_active)!==1)throw fail(409,'The selected member sign-in account is inactive');
+        if(!targetUserId){
+          const username=String(target.staff_id).toLowerCase(),[conflicts]=await c.execute('SELECT `id` FROM `app_users` WHERE `username`=? OR `staff_id`=? LIMIT 1 FOR UPDATE',[username,target.staff_id]);
+          if(conflicts.length)throw fail(409,'This registered member already has a conflicting sign-in account');
+          targetUserId=id();
+          await c.execute('INSERT INTO `app_users` (`id`,`member_id`,`display_name`,`username`,`staff_id`,`password_hash`,`role`,`setup_required`,`is_active`) VALUES (?,?,?,?,?,NULL,?,1,1)',[targetUserId,target.id,target.full_name,username,target.staff_id,role]);
+        }
+        const previous=role==='admin'?assignments.administrator:assignments.assistantAdministrator;
+        if(previous?.id===targetUserId){await c.commit();result={unchanged:true,roleAssignments:roleAssignmentPayload(assignments)};return json(res,200,result);}
+        const [oldHolders]=await c.execute('SELECT `id`,`member_id` FROM `app_users` WHERE `role`=? AND `member_id` IS NOT NULL AND `id`<>? FOR UPDATE',[role,targetUserId]);
+        for(const old of oldHolders){await c.execute('UPDATE `app_users` SET `role`=\'member\' WHERE `id`=?',[old.id]);await c.execute('UPDATE `members` SET `role`=\'member\' WHERE `id`=?',[old.member_id]);}
+        await c.execute('UPDATE `app_users` SET `display_name`=?,`username`=?,`staff_id`=?,`role`=? WHERE `id`=?',[target.full_name,String(target.staff_id).toLowerCase(),target.staff_id,role,targetUserId]);
+        await c.execute('UPDATE `members` SET `role`=? WHERE `id`=?',[role,target.id]);
+        const settingKey=role==='admin'?ADMINISTRATOR_SETTING:ASSISTANT_ADMINISTRATOR_SETTING;
+        await c.execute('INSERT INTO `app_settings` (`setting_key`,`setting_value`,`updated_by_user_id`) VALUES (?,?,?) ON DUPLICATE KEY UPDATE `setting_value`=VALUES(`setting_value`),`updated_by_user_id`=VALUES(`updated_by_user_id`)',[settingKey,JSON.stringify(targetUserId),user.id]);
+        const label=holder=>holder?`${holder.name} · Staff ID ${holder.staff_id||'—'}${holder.account_number?` · Account ${holder.account_number}`:''}`:'Unassigned';
+        const next={id:targetUserId,name:target.full_name,staff_id:target.staff_id,account_number:target.account_number};
+        await c.execute('INSERT INTO `role_change_audit` (`id`,`role_changed`,`previous_holder_id`,`previous_holder`,`new_holder_id`,`new_holder`,`changed_by_user_id`,`changed_by`) VALUES (?,?,?,?,?,?,?,?)',[id(),role,previous?.id||null,label(previous),targetUserId,label(next),user.id,user.name]);
+        await c.commit();
+        const updated=await roleAssignments(c);result={ok:true,roleAssignments:roleAssignmentPayload(updated)};
+        return json(res,200,result);
+      }catch(e){await c.rollback();throw e}finally{c.release()}
+    }
     if(route[0]==='settings'&&method==='GET'){roleCheck(user,ALL_ROLES);const s=await snapshot();return json(res,200,{settings:s.cfg});}
     if(route[0]==='settings'&&method==='PATCH'){roleCheck(user);const b=await body(req);if(!Number.isFinite(Number(b.half))||!Number.isFinite(Number(b.full))||Number(b.half)<0||Number(b.full)<0||Number(b.half)>9999999999.99||Number(b.full)>9999999999.99||!['pct','amt'].includes(b.bt)||!Number.isFinite(Number(b.buf))||Number(b.buf)<0||Number(b.buf)>9999999999.99||b.bt==='pct'&&Number(b.buf)>100||b.jan!==undefined&&![true,false,0,1].includes(b.jan)||b.theme!==undefined&&!['light','dark','system'].includes(b.theme))throw fail(400,'Invalid rates, buffer, January reset flag, or theme');const c=await db().getConnection();try{await c.beginTransaction();await c.execute('UPDATE financial_settings SET half_month_rate_pct=?,full_month_rate_pct=?,buffer_mode=?,buffer_value=?,january_reset_enabled=? WHERE id=1',[Number(b.half).toFixed(2),Number(b.full).toFixed(2),b.bt,Number(b.buf).toFixed(2),b.jan?1:0]);const [loans]=await c.query('SELECT id FROM loans');for(const loan of loans)await recalculateLoanRepayments(c,loan.id);if(b.theme!==undefined)await c.execute('INSERT INTO app_settings(setting_key,setting_value,updated_by_user_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value),updated_by_user_id=VALUES(updated_by_user_id)',['theme',JSON.stringify(b.theme),user.id]);if(b.pin!==undefined){const pin=String(b.pin);if(pin.length>128)throw fail(400,'PIN is too long');const ph=pin?hashPassword(pin):'', [old]=await c.execute("SELECT setting_value FROM app_settings WHERE setting_key='session_pin_hash' FOR UPDATE");const value=JSON.stringify(ph);if(old.length)await c.execute("UPDATE app_settings SET setting_value=?,updated_by_user_id=? WHERE setting_key='session_pin_hash'",[value,user.id]);else await c.execute("INSERT INTO app_settings(setting_key,setting_value,updated_by_user_id) VALUES('session_pin_hash',?,?)",[value,user.id]);}await c.commit()}catch(e){await c.rollback();throw e}finally{c.release()}return json(res,200,{ok:true});}
     if(route[0]==='profile'&&method==='GET'){return json(res,200,{id:1,app_name:APP_INFO.name,app_version:APP_VERSION_LABEL,description:APP_INFO.description,features:APP_INFO.features,developer_name:APP_INFO.developerName,developer_title:APP_INFO.developerTitle,developer_organization:APP_INFO.developerOrganization,developer_phone:APP_INFO.developerPhone,developer_phone2:APP_INFO.developerPhone2,developer_website:'',acknowledgements:APP_INFO.acknowledgements,closing_motto:APP_INFO.motto});}
