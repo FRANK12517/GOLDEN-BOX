@@ -32,8 +32,8 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
   try {
     const profile = await call('GET', undefined, '/api/profile');
     assert.equal(profile.status, 200, JSON.stringify(profile.body));
-    assert.equal(profile.body.app_version, require('../package.json').version);
-    assert.equal(profile.body.developer_title, 'Specialist in software development and data analysis');
+    assert.equal(profile.body.app_version, `Version ${require('../package.json').version.split('.')[0]}.0 (Web Edition)`);
+    assert.equal(profile.body.developer_title, 'We provide reliable IT and financial solutions for groups and organisations. From systems and support to financial tools and strategy, we help organisations run efficiently, make better decisions, and build for long-term success.');
     const profileWrite = await call('PATCH', { developer_name: 'Edited by test' }, '/api/profile');
     assert.equal(profileWrite.status, 403, JSON.stringify(profileWrite.body));
     connection = await pool.getConnection();

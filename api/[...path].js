@@ -1,15 +1,37 @@
 const crypto = require('node:crypto');
 const APP_VERSION = require('../package.json').version;
+const APP_VERSION_LABEL = `Version ${APP_VERSION.split('.')[0]}.0 (Web Edition)`;
 const APP_INFO = Object.freeze({
   name: 'Golden Box',
   description: 'Golden Box helps groups manage member savings and contributions, track loans and repayments, share interest fairly, calculate member take-home amounts, maintain a correction audit trail, and prepare reports and statements.',
-  features: ['Member savings and contributions management', 'Loans and repayments tracking', 'Interest sharing and take-home calculations', 'Contribution correction audit trail', 'Reports and member statements'],
+  features: [
+    'Unlimited member capacity with no fixed roster cap',
+    'Member registration with full name, staff ID, phone number, and next of kin',
+    'Contributions with notes, search, and a running total per member',
+    'Unified loan top-ups where each portion keeps its own start date and rate schedule under one loan',
+    'Date-tiered interest: half-month rate for loans taken 1st–15th and full-month rate after, both adjustable in Settings',
+    'Automatic repayment allocation split into interest first, then principal',
+    'Monthly break points with the buffer deducted before interest is shared',
+    'Proportional interest distribution based on each member’s contributions',
+    'Built-in insights with analytics, suggestions, and forecasts generated from the group’s records',
+    'Customization and security controls including themes, PIN lock, January reset (off by default), demo data, and backup',
+    'Instant live updates across every screen as soon as an entry is saved'
+  ],
   developerName: 'FRANKIT CONSULT',
-  developerTitle: 'Specialist in software development and data analysis',
+  developerTitle: 'We provide reliable IT and financial solutions for groups and organisations. From systems and support to financial tools and strategy, we help organisations run efficiently, make better decisions, and build for long-term success.',
   developerOrganization: 'Frank Abban',
-  developerPhone: '+233241911273',
-  developerPhone2: '+233207530771',
-  acknowledgements: ['Built for groups managing savings and loans together.', 'Powered by Node.js, TiDB Cloud, and Vercel.', 'With appreciation to the members and administrators who guide the app’s development.']
+  developerPhone: '0241911273',
+  developerPhone2: '0207530771',
+  acknowledgements: [
+    'Almighty God, for the grace, strength and wisdom that guided this work',
+    'Dr. Gabriel Annan, Lecturer, University of Cape Coast, for his mentorship and commitment to excellence',
+    'Rev. Ebenezer Asibu Dadzie, for spiritual guidance, encouragement and prayer through difficult moments',
+    'Nana Stephen Acquah, Headteacher of Dunkwa-Abontsen D/A Basic School, for his words of encouragement, acceptance, and support in the face of rejection—God bless you, Nana',
+    'Mama Ernestina Hagan of Ekumfi Essuehyia, for her exceptional motherly love, care, kindness, support and compassion shown to my family since I came to the community (God bless you, Mama Ernestina)',
+    'The members and colleagues who tested the app and encouraged its development',
+    'My wife and children, for their patience and steady support'
+  ],
+  motto: '"I can do all things through Christ which strengtheneth me." Philippians 4:13'
 });
 const { db, setSession, clearSession, currentUser, requireRole, hashPassword, verifyPassword, assertSessionConfig } = require('./_lib/auth');
 const { contributionPaymentFields, contributionMetadataColumns, hasContributionMetadata, contributionSelectFields } = require('./_lib/contributions');
@@ -82,8 +104,8 @@ async function snapshot(p = db()) {
   return {
     members, contribs, loans: loans.map(l => ({ ...l, tranches: tranches.filter(t => t.loan_id === l.id), pays: repayments.filter(r => r.loan_id === l.id) })),
     cfg: { half: Number(financial?.half_month_rate_pct ?? 1), full: Number(financial?.full_month_rate_pct ?? 2.5), bt: financial?.buffer_mode ?? 'pct', buf: Number(financial?.buffer_value ?? 10), jan: !!financial?.january_reset_enabled, theme: cfg.theme ?? 'system', pin: '' },
-    about: { br: 'fk', name: APP_INFO.name, ver: APP_VERSION, desc: APP_INFO.description, feat: APP_INFO.features.join('\n') },
-    dev: { name: APP_INFO.developerName, title: APP_INFO.developerTitle, org: APP_INFO.developerOrganization, phone: APP_INFO.developerPhone, phone2: APP_INFO.developerPhone2, link: '', ack: APP_INFO.acknowledgements.join('\n'), motto: '' },
+    about: { br: 'fk', name: APP_INFO.name, ver: APP_VERSION_LABEL, desc: APP_INFO.description, feat: APP_INFO.features.join('\n') },
+    dev: { name: APP_INFO.developerName, title: APP_INFO.developerTitle, org: APP_INFO.developerOrganization, phone: APP_INFO.developerPhone, phone2: APP_INFO.developerPhone2, link: '', ack: APP_INFO.acknowledgements.join('\n'), motto: APP_INFO.motto },
     archive: archives.map(a => ({ id: a.id, label: a.label, at: a.at, by: a.by,
       contribs: ac.filter(x => x.archive_id === a.id).map(x => ({ id: x.id, mid: x.member_id, amt: x.amount, date: x.contribution_date, note: x.note, mode: x.contribution_mode || 'CASH', momo_network: x.momo_network, momo_phone: x.momo_phone, momo_transaction_id: x.momo_transaction_id })),
       loans: al.filter(x => x.archive_id === a.id).map(x => ({ id: x.id, mid: x.member_id, tranches: at.filter(t => t.archive_loan_id === x.id).map(t => ({ id: t.id, amt: t.amount, date: t.start_date })), pays: ar.filter(t => t.archive_loan_id === x.id).map(t => ({ id: t.id, amt: t.amount, date: t.repayment_date })) })),
@@ -208,7 +230,7 @@ module.exports = async (req, res) => {
   try {
     const route = routeSegments(req);
     const method = req.method.toUpperCase();
-    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); return json(res, 200, { ok: true, database: 'golden_box' }); }
+    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
     const user = await currentUser(req);
     if (route[0] === 'auth' && route[1] === 'setup-owner' && method === 'POST') {
       assertSessionConfig();
@@ -279,7 +301,7 @@ module.exports = async (req, res) => {
     if(route[0]==='loans'&&route[1]&&route[2]==='repayments'&&route[3]&&method==='DELETE')return deleteLoanItem(res,user,route[1],route[3],'repayment');
     if(route[0]==='settings'&&method==='GET'){roleCheck(user,ALL_ROLES);const s=await snapshot();return json(res,200,{settings:s.cfg});}
     if(route[0]==='settings'&&method==='PATCH'){roleCheck(user);const b=await body(req);if(!Number.isFinite(Number(b.half))||!Number.isFinite(Number(b.full))||Number(b.half)<0||Number(b.full)<0||Number(b.half)>9999999999.99||Number(b.full)>9999999999.99||!['pct','amt'].includes(b.bt)||!Number.isFinite(Number(b.buf))||Number(b.buf)<0||Number(b.buf)>9999999999.99||b.bt==='pct'&&Number(b.buf)>100||b.jan!==undefined&&![true,false,0,1].includes(b.jan)||b.theme!==undefined&&!['light','dark','system'].includes(b.theme))throw fail(400,'Invalid rates, buffer, January reset flag, or theme');const c=await db().getConnection();try{await c.beginTransaction();await c.execute('UPDATE financial_settings SET half_month_rate_pct=?,full_month_rate_pct=?,buffer_mode=?,buffer_value=?,january_reset_enabled=? WHERE id=1',[Number(b.half).toFixed(2),Number(b.full).toFixed(2),b.bt,Number(b.buf).toFixed(2),b.jan?1:0]);const [loans]=await c.query('SELECT id FROM loans');for(const loan of loans)await recalculateLoanRepayments(c,loan.id);if(b.theme!==undefined)await c.execute('INSERT INTO app_settings(setting_key,setting_value,updated_by_user_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value),updated_by_user_id=VALUES(updated_by_user_id)',['theme',JSON.stringify(b.theme),user.id]);if(b.pin!==undefined){const pin=String(b.pin);if(pin.length>128)throw fail(400,'PIN is too long');const ph=pin?hashPassword(pin):'', [old]=await c.execute("SELECT setting_value FROM app_settings WHERE setting_key='session_pin_hash' FOR UPDATE");const value=JSON.stringify(ph);if(old.length)await c.execute("UPDATE app_settings SET setting_value=?,updated_by_user_id=? WHERE setting_key='session_pin_hash'",[value,user.id]);else await c.execute("INSERT INTO app_settings(setting_key,setting_value,updated_by_user_id) VALUES('session_pin_hash',?,?)",[value,user.id]);}await c.commit()}catch(e){await c.rollback();throw e}finally{c.release()}return json(res,200,{ok:true});}
-    if(route[0]==='profile'&&method==='GET'){return json(res,200,{id:1,app_name:APP_INFO.name,app_version:APP_VERSION,description:APP_INFO.description,features:APP_INFO.features,developer_name:APP_INFO.developerName,developer_title:APP_INFO.developerTitle,developer_organization:APP_INFO.developerOrganization,developer_phone:APP_INFO.developerPhone,developer_phone2:APP_INFO.developerPhone2,developer_website:'',acknowledgements:APP_INFO.acknowledgements,closing_motto:''});}
+    if(route[0]==='profile'&&method==='GET'){return json(res,200,{id:1,app_name:APP_INFO.name,app_version:APP_VERSION_LABEL,description:APP_INFO.description,features:APP_INFO.features,developer_name:APP_INFO.developerName,developer_title:APP_INFO.developerTitle,developer_organization:APP_INFO.developerOrganization,developer_phone:APP_INFO.developerPhone,developer_phone2:APP_INFO.developerPhone2,developer_website:'',acknowledgements:APP_INFO.acknowledgements,closing_motto:APP_INFO.motto});}
     if(route[0]==='profile'&&method==='PATCH')throw fail(403,'About and developer details are read-only application metadata');
     if(route[0]==='deleted-records'&&method==='GET'){roleCheck(user,['owner']);const s=await snapshot();return json(res,200,{items:s.trash});}
     if(route[0]==='deleted-records'&&route[1]&&route[2]==='restore'&&method==='POST'){roleCheck(user,['owner']);const c=await db().getConnection();try{await c.beginTransaction();const [r]=await c.execute('SELECT * FROM deleted_records WHERE id=? AND restored_at IS NULL FOR UPDATE',[route[1]]);if(!r.length)throw fail(404,'Deleted record not found');await archiveRestore(r[0],user,c);if(r[0].loan_id)await recalculateLoanRepayments(c,r[0].loan_id);await c.commit()}catch(e){await c.rollback();throw e}finally{c.release()}return json(res,200,{ok:true});}

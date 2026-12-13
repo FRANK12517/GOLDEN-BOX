@@ -30,4 +30,13 @@ test('GET /api/bootstrap executes its mysql2 snapshot queries', { skip: skipReas
   for (const key of ['members', 'contribs', 'loans', 'cfg', 'about', 'dev', 'archive', 'trash']) {
     assert.ok(Object.hasOwn(payload.data, key), `bootstrap response is missing ${key}`);
   }
+  assert.equal(payload.data.about.ver, `Version ${require('../package.json').version.split('.')[0]}.0 (Web Edition)`);
+
+  const healthResponse = {statusCode:200,headers:{},setHeader(name,value){this.headers[name.toLowerCase()]=value;},end(value){this.body=value;}};
+  await handler({method:'GET',url:'/api/health'},healthResponse);
+  assert.equal(healthResponse.statusCode,200,healthResponse.body);
+  const health=JSON.parse(healthResponse.body);
+  assert.equal(health.database,'golden_box');
+  assert.equal(health.version,require('../package.json').version);
+  assert.equal(health.app_version,`Version ${require('../package.json').version.split('.')[0]}.0 (Web Edition)`);
 });

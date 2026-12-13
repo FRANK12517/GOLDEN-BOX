@@ -41,11 +41,13 @@ test('bootstrap snapshot reads legacy schemas as cash instead of failing', async
   } };
   const snapshot = await handler.snapshot(pool);
   assert.deepEqual(snapshot.contribs, [{ id: 'legacy-1', mid: 'member-1', amt: '10.00', date: '2026-01-01', note: '', demo: 0, mode: 'CASH', momo_network: null, momo_phone: null, momo_transaction_id: null }]);
-  assert.equal(snapshot.about.ver, require('../package.json').version);
+  assert.equal(snapshot.about.ver, `Version ${require('../package.json').version.split('.')[0]}.0 (Web Edition)`);
   assert.equal(snapshot.dev.name, 'FRANKIT CONSULT');
-  assert.equal(snapshot.dev.title, 'Specialist in software development and data analysis');
+  assert.equal(snapshot.dev.title, 'We provide reliable IT and financial solutions for groups and organisations. From systems and support to financial tools and strategy, we help organisations run efficiently, make better decisions, and build for long-term success.');
   assert.equal(snapshot.dev.org, 'Frank Abban');
-  assert.equal(snapshot.dev.phone, '+233241911273');
-  assert.equal(snapshot.dev.phone2, '+233207530771');
+  assert.equal(snapshot.dev.phone, '0241911273');
+  assert.equal(snapshot.dev.phone2, '0207530771');
+  assert.equal(snapshot.dev.ack.split('\n').length, 7);
+  assert.equal(snapshot.about.feat.split('\n').length, 11);
   assert.ok(queries.every(sql => !sql.includes('contribution_mode,momo_network')));
 });
