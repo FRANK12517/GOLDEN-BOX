@@ -46,8 +46,7 @@ function routeSegments(req) {
 }
 async function setting(key) { const [r] = await db().execute('SELECT setting_value FROM app_settings WHERE setting_key=?', [key]); return r[0] ? r[0].setting_value : null; }
 function parseSetting(value) { if (typeof value !== 'string') return value; try { return JSON.parse(value); } catch { return value; } }
-async function snapshot() {
-  const p = db();
+async function snapshot(p = db()) {
   const [members] = await p.query("SELECT id,account_number AS acct,full_name AS name,staff_id AS staff,next_of_kin AS kin,phone,role,is_demo AS demo FROM members WHERE is_active=1 ORDER BY full_name");
   const [contribs] = await p.query("SELECT id,member_id AS mid,amount AS amt,contribution_date AS date,note,is_demo AS demo FROM contributions ORDER BY contribution_date");
   const [loans] = await p.query("SELECT id,member_id AS mid,is_demo AS demo FROM loans ORDER BY created_at");
@@ -56,13 +55,13 @@ async function snapshot() {
   const [settings] = await p.query('SELECT setting_key,setting_value FROM app_settings');
   const [[financial]] = await p.query('SELECT half_month_rate_pct,full_month_rate_pct,buffer_mode,buffer_value,january_reset_enabled FROM financial_settings WHERE id=1');
   const [profile] = await p.query('SELECT * FROM app_profile WHERE id=1');
-  const [archives] = await p.query('SELECT id,label,closed_at AS at,closed_by_name AS by FROM year_archives ORDER BY closed_at');
+  const [archives] = await p.query('SELECT id,label,closed_at AS at,closed_by_name AS `by` FROM year_archives ORDER BY closed_at');
   const [ac] = await p.query('SELECT * FROM archive_contributions ORDER BY contribution_date');
   const [al] = await p.query('SELECT * FROM archive_loans');
   const [at] = await p.query('SELECT * FROM archive_loan_tranches ORDER BY sequence_no');
   const [ar] = await p.query('SELECT * FROM archive_repayments ORDER BY repayment_date');
   const [shares] = await p.query('SELECT * FROM archive_interest_shares');
-  const [deleted] = await p.query("SELECT id AS tid,record_type,original_record_id,loan_id,member_id,record_snapshot,description AS desc,deleted_by_name AS by,deleted_by_role AS role,deleted_at AS at,restored_at AS rat,restored_by_name AS rby FROM deleted_records ORDER BY deleted_at DESC");
+  const [deleted] = await p.query("SELECT id AS tid,record_type,original_record_id,loan_id,member_id,record_snapshot,description AS `desc`,deleted_by_name AS `by`,deleted_by_role AS role,deleted_at AS at,restored_at AS rat,restored_by_name AS rby FROM deleted_records ORDER BY deleted_at DESC");
   const cfg = Object.fromEntries(settings.map(x => [x.setting_key, parseSetting(x.setting_value)]));
   return {
     members, contribs, loans: loans.map(l => ({ ...l, tranches: tranches.filter(t => t.loan_id === l.id), pays: repayments.filter(r => r.loan_id === l.id) })),
@@ -264,6 +263,9 @@ module.exports = async (req, res) => {
     return json(res,404,{error:'Endpoint not found'});
   } catch (e) { const status=e.status||(e.code==='ER_DUP_ENTRY'?409:500),known=!!e.status||e.code==='ER_DUP_ENTRY'||e.code==='CONFIGURATION_ERROR';return json(res,status,{error:known?e.message:'Internal server error',...(e.code?{code:e.code}:{})}); }
 };
+
+// Export the shared snapshot query for the mysql2 integration test.
+module.exports.snapshot = snapshot;
 
 async function deleteLoanItem(res,user,loanId,recordId,type){
   roleCheck(user);const c=await db().getConnection();try{await c.beginTransaction();const table=type==='loan_tranche'?'loan_tranches':'repayments';const [r]=await c.execute(`SELECT x.*,l.member_id FROM ${table} x JOIN loans l ON l.id=x.loan_id WHERE x.id=? AND x.loan_id=? FOR UPDATE`,[recordId,loanId]);if(!r.length)throw fail(404,'Loan record not found');const x=r[0];canAccessMember(user,x.member_id);const snap=type==='loan_tranche'?{amount:x.amount,start_date:x.start_date,sequence_no:x.sequence_no,is_demo:x.is_demo}:{amount:x.amount,repayment_date:x.repayment_date,is_demo:x.is_demo};await addDeleted(type,recordId,loanId,x.member_id,snap,user,c);await c.execute(`DELETE FROM ${table} WHERE id=?`,[recordId]);await recalculateLoanRepayments(c,loanId);await c.commit()}catch(e){await c.rollback();throw e}finally{c.release()}return json(res,200,{ok:true});

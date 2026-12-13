@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vercel dev",
     "start": "vercel dev",
-    "deploy": "vercel --prod"
+    "deploy": "vercel --prod",
+    "test:bootstrap": "node --test test/bootstrap.integration.test.js"
   },
   "dependencies": {
     "mysql2": "^3.14.0"
