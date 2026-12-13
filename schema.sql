@@ -1,0 +1,221 @@
+CREATE DATABASE IF NOT EXISTS `golden_box` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE `golden_box`;
+
+CREATE TABLE IF NOT EXISTS members (
+  id VARCHAR(64) NOT NULL,
+  account_number CHAR(13) NOT NULL,
+  full_name VARCHAR(160) NOT NULL,
+  normalized_name VARCHAR(160) NOT NULL,
+  staff_id VARCHAR(100) NOT NULL,
+  phone VARCHAR(40) NOT NULL,
+  next_of_kin VARCHAR(160) NOT NULL,
+  role ENUM('admin','assistant','member') NOT NULL DEFAULT 'member',
+  is_demo TINYINT(1) NOT NULL DEFAULT 0,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), UNIQUE KEY uq_members_account_number (account_number),
+  UNIQUE KEY uq_members_staff_id (staff_id), UNIQUE KEY uq_members_normalized_name (normalized_name),
+  KEY idx_members_name (full_name), KEY idx_members_role_active (role,is_active),
+  CONSTRAINT chk_members_account_digits CHECK (account_number REGEXP '^[0-9]{13}$')
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS app_users (
+  id VARCHAR(64) NOT NULL, member_id VARCHAR(64) NULL,
+  display_name VARCHAR(160) NOT NULL, username VARCHAR(191) NOT NULL, staff_id VARCHAR(100) NULL,
+  password_hash VARCHAR(255) NULL,
+  role ENUM('owner','admin','assistant','member') NOT NULL,
+  setup_required TINYINT(1) NOT NULL DEFAULT 1, is_active TINYINT(1) NOT NULL DEFAULT 1,
+  last_login_at TIMESTAMP NULL DEFAULT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), UNIQUE KEY uq_app_users_username (username),
+  UNIQUE KEY uq_app_users_member (member_id), UNIQUE KEY uq_app_users_staff_id (staff_id), KEY idx_app_users_role_active (role,is_active),
+  CONSTRAINT fk_app_users_member FOREIGN KEY (member_id) REFERENCES members(id)
+) ENGINE=InnoDB;
+
+ALTER TABLE app_users ADD COLUMN IF NOT EXISTS staff_id VARCHAR(100) NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_app_users_staff_id ON app_users(staff_id);
+
+CREATE TABLE IF NOT EXISTS contributions (
+  id VARCHAR(64) NOT NULL, member_id VARCHAR(64) NOT NULL,
+  amount DECIMAL(12,2) NOT NULL, contribution_date DATE NOT NULL,
+  note VARCHAR(500) NOT NULL DEFAULT '', is_demo TINYINT(1) NOT NULL DEFAULT 0,
+  created_by_user_id VARCHAR(64) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_contributions_member_date (member_id,contribution_date),
+  KEY idx_contributions_date (contribution_date), CONSTRAINT chk_contributions_amount CHECK (amount>0),
+  CONSTRAINT fk_contributions_member FOREIGN KEY (member_id) REFERENCES members(id),
+  CONSTRAINT fk_contributions_user FOREIGN KEY (created_by_user_id) REFERENCES app_users(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS loans (
+  id VARCHAR(64) NOT NULL, member_id VARCHAR(64) NOT NULL,
+  is_demo TINYINT(1) NOT NULL DEFAULT 0, created_by_user_id VARCHAR(64) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_loans_member_created (member_id,created_at),
+  CONSTRAINT fk_loans_member FOREIGN KEY (member_id) REFERENCES members(id),
+  CONSTRAINT fk_loans_user FOREIGN KEY (created_by_user_id) REFERENCES app_users(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS loan_tranches (
+  id VARCHAR(64) NOT NULL, loan_id VARCHAR(64) NOT NULL,
+  amount DECIMAL(12,2) NOT NULL, start_date DATE NOT NULL,
+  sequence_no INT UNSIGNED NOT NULL DEFAULT 1, is_demo TINYINT(1) NOT NULL DEFAULT 0,
+  created_by_user_id VARCHAR(64) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), UNIQUE KEY uq_loan_tranches_sequence (loan_id,sequence_no),
+  KEY idx_loan_tranches_date (start_date), CONSTRAINT chk_loan_tranches_amount CHECK (amount>0),
+  CONSTRAINT fk_tranches_loan FOREIGN KEY (loan_id) REFERENCES loans(id),
+  CONSTRAINT fk_tranches_user FOREIGN KEY (created_by_user_id) REFERENCES app_users(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS repayments (
+  id VARCHAR(64) NOT NULL, loan_id VARCHAR(64) NOT NULL,
+  amount DECIMAL(12,2) NOT NULL, repayment_date DATE NOT NULL,
+  interest_portion DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  principal_portion DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  balance_after DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  is_demo TINYINT(1) NOT NULL DEFAULT 0, created_by_user_id VARCHAR(64) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_repayments_loan_date (loan_id,repayment_date),
+  KEY idx_repayments_date (repayment_date), CONSTRAINT chk_repayments_amount CHECK (amount>0),
+  CONSTRAINT fk_repayments_loan FOREIGN KEY (loan_id) REFERENCES loans(id),
+  CONSTRAINT fk_repayments_user FOREIGN KEY (created_by_user_id) REFERENCES app_users(id)
+) ENGINE=InnoDB;
+ALTER TABLE repayments ADD COLUMN IF NOT EXISTS interest_portion DECIMAL(12,2) NOT NULL DEFAULT 0.00;
+ALTER TABLE repayments ADD COLUMN IF NOT EXISTS principal_portion DECIMAL(12,2) NOT NULL DEFAULT 0.00;
+ALTER TABLE repayments ADD COLUMN IF NOT EXISTS balance_after DECIMAL(12,2) NOT NULL DEFAULT 0.00;
+
+CREATE TABLE IF NOT EXISTS financial_settings (
+  id TINYINT UNSIGNED NOT NULL,
+  half_month_rate_pct DECIMAL(12,2) NOT NULL DEFAULT 1.00,
+  full_month_rate_pct DECIMAL(12,2) NOT NULL DEFAULT 2.50,
+  buffer_mode ENUM('pct','amt') NOT NULL DEFAULT 'pct',
+  buffer_value DECIMAL(12,2) NOT NULL DEFAULT 10.00,
+  january_reset_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), CONSTRAINT chk_financial_settings_singleton CHECK (id=1),
+  CONSTRAINT chk_interest_rates CHECK (half_month_rate_pct>=0 AND full_month_rate_pct>=0),
+  CONSTRAINT chk_buffer_value CHECK (buffer_value>=0)
+) ENGINE=InnoDB;
+INSERT IGNORE INTO financial_settings(id,half_month_rate_pct,full_month_rate_pct,buffer_mode,buffer_value,january_reset_enabled)
+VALUES (1,1.00,2.50,'pct',10.00,0);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  setting_key VARCHAR(100) NOT NULL, setting_value JSON NOT NULL,
+  updated_by_user_id VARCHAR(64) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (setting_key), CONSTRAINT fk_settings_user FOREIGN KEY (updated_by_user_id) REFERENCES app_users(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS app_profile (
+  id TINYINT UNSIGNED NOT NULL, app_name VARCHAR(160) NOT NULL,
+  app_version VARCHAR(80) NOT NULL, description TEXT NOT NULL, features JSON NOT NULL,
+  developer_name VARCHAR(160) NOT NULL, developer_title VARCHAR(160) NOT NULL,
+  developer_organization VARCHAR(255) NOT NULL, developer_phone VARCHAR(40) NOT NULL DEFAULT '',
+  developer_phone2 VARCHAR(40) NOT NULL DEFAULT '', developer_website VARCHAR(500) NOT NULL DEFAULT '',
+  acknowledgements JSON NOT NULL, closing_motto VARCHAR(500) NOT NULL DEFAULT '', updated_by_user_id VARCHAR(64) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), CONSTRAINT chk_profile_singleton CHECK (id=1),
+  CONSTRAINT fk_profile_user FOREIGN KEY (updated_by_user_id) REFERENCES app_users(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS year_archives (
+  id VARCHAR(64) NOT NULL, label VARCHAR(160) NOT NULL, closed_at TIMESTAMP NOT NULL,
+  closed_by_user_id VARCHAR(64) NULL, closed_by_name VARCHAR(160) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_archives_closed_at (closed_at),
+  CONSTRAINT fk_archives_user FOREIGN KEY (closed_by_user_id) REFERENCES app_users(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS archive_contributions (
+  id VARCHAR(64) NOT NULL, archive_id VARCHAR(64) NOT NULL, original_contribution_id VARCHAR(64) NULL,
+  member_id VARCHAR(64) NOT NULL, amount DECIMAL(12,2) NOT NULL, contribution_date DATE NOT NULL,
+  note VARCHAR(500) NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_archive_contributions (archive_id,member_id),
+  CONSTRAINT fk_archive_contrib_archive FOREIGN KEY (archive_id) REFERENCES year_archives(id),
+  CONSTRAINT fk_archive_contrib_member FOREIGN KEY (member_id) REFERENCES members(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS archive_loans (
+  id VARCHAR(64) NOT NULL, archive_id VARCHAR(64) NOT NULL, original_loan_id VARCHAR(64) NULL,
+  member_id VARCHAR(64) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_archive_loans (archive_id,member_id),
+  CONSTRAINT fk_archive_loan_archive FOREIGN KEY (archive_id) REFERENCES year_archives(id),
+  CONSTRAINT fk_archive_loan_member FOREIGN KEY (member_id) REFERENCES members(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS archive_loan_tranches (
+  id VARCHAR(64) NOT NULL, archive_loan_id VARCHAR(64) NOT NULL, amount DECIMAL(12,2) NOT NULL,
+  start_date DATE NOT NULL, sequence_no INT UNSIGNED NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_archive_tranches_loan (archive_loan_id),
+  CONSTRAINT fk_archive_tranches_loan FOREIGN KEY (archive_loan_id) REFERENCES archive_loans(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS archive_repayments (
+  id VARCHAR(64) NOT NULL, archive_loan_id VARCHAR(64) NOT NULL, amount DECIMAL(12,2) NOT NULL,
+  repayment_date DATE NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_archive_repayments (archive_loan_id,repayment_date),
+  CONSTRAINT fk_archive_repayments_loan FOREIGN KEY (archive_loan_id) REFERENCES archive_loans(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS archive_interest_shares (
+  archive_id VARCHAR(64) NOT NULL, member_id VARCHAR(64) NOT NULL, amount DECIMAL(12,2) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (archive_id,member_id),
+  CONSTRAINT fk_archive_shares_archive FOREIGN KEY (archive_id) REFERENCES year_archives(id),
+  CONSTRAINT fk_archive_shares_member FOREIGN KEY (member_id) REFERENCES members(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS deleted_records (
+  id VARCHAR(64) NOT NULL,
+  record_type ENUM('contribution','repayment','loan_tranche') NOT NULL,
+  original_record_id VARCHAR(64) NOT NULL, loan_id VARCHAR(64) NULL, member_id VARCHAR(64) NOT NULL,
+  record_snapshot JSON NOT NULL, description VARCHAR(500) NOT NULL,
+  deleted_by_user_id VARCHAR(64) NULL, deleted_by_name VARCHAR(160) NOT NULL,
+  deleted_by_role ENUM('owner','admin','assistant','member') NOT NULL,
+  deleted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, restored_at TIMESTAMP NULL DEFAULT NULL,
+  restored_by_user_id VARCHAR(64) NULL, restored_by_name VARCHAR(160) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id), KEY idx_deleted_status_date (restored_at,deleted_at), KEY idx_deleted_member (member_id),
+  CONSTRAINT fk_deleted_member FOREIGN KEY (member_id) REFERENCES members(id),
+  CONSTRAINT fk_deleted_user FOREIGN KEY (deleted_by_user_id) REFERENCES app_users(id),
+  CONSTRAINT fk_restored_user FOREIGN KEY (restored_by_user_id) REFERENCES app_users(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS system_counters (
+  counter_key VARCHAR(100) NOT NULL, counter_value BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (counter_key)
+) ENGINE=InnoDB;
+
+INSERT IGNORE INTO app_users(id,member_id,display_name,username,password_hash,role,setup_required,is_active)
+VALUES ('owner',NULL,'FRANK ABBAN','owner',NULL,'owner',1,1);
+UPDATE app_users SET display_name='FRANK ABBAN',staff_id='867615',role='owner' WHERE id='owner';
+INSERT IGNORE INTO app_settings(setting_key,setting_value) VALUES
+ ('theme',CAST('"system"' AS JSON)),
+ ('session_pin_hash',CAST('""' AS JSON)),('currency',CAST('"GHS"' AS JSON)),
+ ('account_number_next',CAST('"0000000000001"' AS JSON));
+INSERT IGNORE INTO system_counters(counter_key,counter_value) VALUES ('account_number_sequence',1);
+INSERT IGNORE INTO app_profile(id,app_name,app_version,description,features,developer_name,developer_title,developer_organization,developer_phone,developer_phone2,developer_website,acknowledgements,closing_motto)
+VALUES (1,'FRANKIT CONSULT Golden Box','6.0 (Web Edition)',
+ 'Golden Box helps savings groups and staff welfare funds save together, borrow from the group, and share interest fairly.',
+ JSON_ARRAY('Member registration','Contributions and notes','Loans with dated top-ups','Interest-first repayments','Monthly buffer and contribution-weighted interest sharing','Statements and take-home reports','Backup, themes, and January reset'),
+ 'FRANKIT CONSULT','IT consultancy','Financial and IT solutions for groups and organisations','0241911273','0207530771','',JSON_ARRAY(),'“I can do all things through Christ which strengtheneth me.” Philippians 4:13');
