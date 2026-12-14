@@ -235,6 +235,25 @@ CREATE TABLE IF NOT EXISTS financial_settings (
 INSERT IGNORE INTO financial_settings(id,half_month_rate_pct,full_month_rate_pct,buffer_mode,buffer_value,january_reset_enabled)
 VALUES (1,1.00,2.50,'pct',10.00,0);
 
+CREATE TABLE IF NOT EXISTS `monthly_financial_summaries` (
+  `period_key` CHAR(7) NOT NULL,
+  `year_num` SMALLINT UNSIGNED NOT NULL,
+  `month_num` TINYINT UNSIGNED NOT NULL,
+  `scope_type` ENUM('GROUP','MEMBER') NOT NULL,
+  `scope_id` VARCHAR(64) NOT NULL DEFAULT '',
+  `contributions` DECIMAL(16,2) NOT NULL DEFAULT 0.00,
+  `loans_issued` DECIMAL(16,2) NOT NULL DEFAULT 0.00,
+  `loan_topups` DECIMAL(16,2) NOT NULL DEFAULT 0.00,
+  `loan_payments_received` DECIMAL(16,2) NOT NULL DEFAULT 0.00,
+  `loan_interest_received` DECIMAL(16,2) NOT NULL DEFAULT 0.00,
+  `buffer_context` DECIMAL(16,2) NOT NULL DEFAULT 0.00,
+  `net_cashflow` DECIMAL(16,2) NOT NULL DEFAULT 0.00,
+  `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`period_key`,`scope_type`,`scope_id`),
+  KEY `idx_monthly_financial_period` (`period_key`)
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS app_settings (
   setting_key VARCHAR(100) NOT NULL, setting_value JSON NOT NULL,
   updated_by_user_id VARCHAR(64) NULL,
@@ -312,11 +331,13 @@ CREATE TABLE IF NOT EXISTS archive_loan_tranches (
 
 CREATE TABLE IF NOT EXISTS archive_repayments (
   id VARCHAR(64) NOT NULL, archive_loan_id VARCHAR(64) NOT NULL, amount DECIMAL(12,2) NOT NULL,
-  repayment_date DATE NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  repayment_date DATE NOT NULL, interest_portion DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id), KEY idx_archive_repayments (archive_loan_id,repayment_date),
   CONSTRAINT fk_archive_repayments_loan FOREIGN KEY (archive_loan_id) REFERENCES archive_loans(id)
 ) ENGINE=InnoDB;
+ALTER TABLE archive_repayments ADD COLUMN IF NOT EXISTS interest_portion DECIMAL(12,2) NOT NULL DEFAULT 0.00;
 
 CREATE TABLE IF NOT EXISTS archive_interest_shares (
   archive_id VARCHAR(64) NOT NULL, member_id VARCHAR(64) NOT NULL, amount DECIMAL(12,2) NOT NULL DEFAULT 0,
