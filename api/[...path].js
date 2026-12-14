@@ -41,6 +41,7 @@ const { assertCanReviewLoanRequest } = require('./_lib/loan-request-policy');
 const { validateDraft, validateDraftView, validateSaveReason } = require('./_lib/session-state');
 const { ensureDemoDataSchema, requireSystemOwner, loadDemoData, resetDemoData } = require('./_lib/demo-data');
 const { ACCOUNT_PATTERN, lockAccountAllocator, allocateUniqueAccountNumber, ensureAccountNumberSchema } = require('./_lib/accounts');
+const { buildInsights } = require('./_lib/insights');
 const WRITERS = ['owner', 'admin', 'assistant'];
 const ALL_ROLES = ['owner', 'admin', 'assistant', 'member'];
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(value)); };
@@ -441,6 +442,8 @@ module.exports = async (req, res) => {
     if (route[0] === 'session' && route[1] === 'autosave' && method === 'GET') { const [rows]=await db().execute('SELECT `active_view`,`draft_state`,`save_reason`,`saved_at` FROM `session_autosaves` WHERE `user_id`=? LIMIT 1',[user.id]);const row=rows[0];if(!row)return json(res,200,{draft:null});let draftState=row.draft_state;if(typeof draftState==='string'){try{draftState=JSON.parse(draftState)}catch{draftState={fields:[],scrollY:0}}}return json(res,200,{draft:{active_view:row.active_view,draft_state:draftState,save_reason:row.save_reason,saved_at:row.saved_at}}); }
     if (route[0] === 'session' && route[1] === 'autosave' && method === 'POST') { const b=await body(req),view=validateDraftView(b.active_view),draft=validateDraft(b.draft_state),reason=validateSaveReason(b.reason);await db().execute('INSERT INTO `session_autosaves` (`user_id`,`member_id`,`active_view`,`draft_state`,`save_reason`) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE `member_id`=VALUES(`member_id`),`active_view`=VALUES(`active_view`),`draft_state`=VALUES(`draft_state`),`save_reason`=VALUES(`save_reason`),`saved_at`=CURRENT_TIMESTAMP',[user.id,user.member_id||null,view,JSON.stringify(draft),reason]);return json(res,200,{ok:true,saved_at:new Date().toISOString()}); }
     if (route[0] === 'session' && route[1] === 'autosave' && method === 'DELETE') { await db().execute('DELETE FROM `session_autosaves` WHERE `user_id`=?',[user.id]);return json(res,200,{ok:true}); }
+
+    if (route[0] === 'insights' && method === 'GET') { roleCheck(user,ALL_ROLES); return json(res,200,await buildInsights(db(),user,{loanPrincipalCents,calculateInterestShares})); }
 
     if (route[0] === 'contributions' && method === 'DELETE') return json(res,403,{error:'Contribution records cannot be deleted; use Make corrections instead.'});
 
