@@ -443,7 +443,20 @@ module.exports = async (req, res) => {
     if (route[0] === 'session' && route[1] === 'autosave' && method === 'POST') { const b=await body(req),view=validateDraftView(b.active_view),draft=validateDraft(b.draft_state),reason=validateSaveReason(b.reason);await db().execute('INSERT INTO `session_autosaves` (`user_id`,`member_id`,`active_view`,`draft_state`,`save_reason`) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE `member_id`=VALUES(`member_id`),`active_view`=VALUES(`active_view`),`draft_state`=VALUES(`draft_state`),`save_reason`=VALUES(`save_reason`),`saved_at`=CURRENT_TIMESTAMP',[user.id,user.member_id||null,view,JSON.stringify(draft),reason]);return json(res,200,{ok:true,saved_at:new Date().toISOString()}); }
     if (route[0] === 'session' && route[1] === 'autosave' && method === 'DELETE') { await db().execute('DELETE FROM `session_autosaves` WHERE `user_id`=?',[user.id]);return json(res,200,{ok:true}); }
 
-    if (route[0] === 'insights' && method === 'GET') { roleCheck(user,ALL_ROLES); return json(res,200,await buildInsights(db(),user,{loanPrincipalCents,calculateInterestShares})); }
+    if (route[0] === 'insights' && method === 'GET') {
+      roleCheck(user, ALL_ROLES);
+      try {
+        return json(res, 200, await buildInsights(db(), user, { loanPrincipalCents, calculateInterestShares }));
+      } catch (error) {
+        console.error('Pictorial analysis aggregation failed', {
+          code: error.code || 'INSIGHTS_AGGREGATION_ERROR',
+          message: error.message,
+          role: user.role,
+          memberScoped: user.role === 'member'
+        });
+        throw error;
+      }
+    }
 
     if (route[0] === 'contributions' && method === 'DELETE') return json(res,403,{error:'Contribution records cannot be deleted; use Make corrections instead.'});
 
