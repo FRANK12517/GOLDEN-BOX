@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const test = require('node:test');
+const { generateAccountNumber } = require('../api/_lib/accounts');
 
 const testDatabaseUrl = process.env.TIDB_TEST_DATABASE_URL;
 const testSessionSecret = process.env.TEST_SESSION_SECRET;
@@ -16,10 +17,11 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
   const pool = db();
   let connection;
   let ownerSessionHash;
+  let registeredMemberId;
   const memberId = crypto.randomUUID();
   const testId = crypto.randomUUID();
   const staffId = `it-${testId}`;
-  const accountNumber = `9${crypto.randomInt(0, 1_000_000_000_000).toString().padStart(12, '0')}`;
+  const accountNumber = generateAccountNumber();
   const response = { headers: {}, setHeader(name, value) { this.headers[name.toLowerCase()] = value; }, end(body) { this.body = body; } };
   await setSession(response, { id: 'owner' });
   const cookie = response.headers['set-cookie'].split(';', 1)[0];
@@ -39,8 +41,18 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
     assert.equal(profile.body.developer_title, 'We provide reliable IT and financial solutions for groups and organisations. From systems and support to financial tools and strategy, we help organisations run efficiently, make better decisions, and build for long-term success.');
     const profileWrite = await call('PATCH', { developer_name: 'Edited by test' }, '/api/profile');
     assert.equal(profileWrite.status, 403, JSON.stringify(profileWrite.body));
+    const registered = await call('POST', { name: `Account Allocation ${testId}`, staff_id: `new-${testId}`, phone: '0241234567', next_of_kin: 'Integration Contact', role: 'member' }, '/api/members');
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    assert.match(registered.body.account_number, /^22011020\d{5}$/);
+    registeredMemberId = registered.body.id;
     connection = await pool.getConnection();
     await connection.execute('INSERT INTO members(id,account_number,full_name,normalized_name,staff_id,phone,next_of_kin,role) VALUES(?,?,?,?,?,?,?,?)', [memberId, accountNumber, `Contribution IT ${testId}`, `contribution it ${testId}`, staffId, '0241234567', 'IT Contact', 'member']);
+    assert.equal((await call('GET', undefined, '/api/members/by-account/not-an-account')).status, 400);
+    const missingAccount = await call('GET', undefined, '/api/members/by-account/2201102099999');
+    assert.equal(missingAccount.status, 404);
+    const lookup = await call('GET', undefined, `/api/members/by-account/${accountNumber}`);
+    assert.equal(lookup.status, 200, JSON.stringify(lookup.body));
+    assert.deepEqual([lookup.body.member.id, lookup.body.member.account_number, lookup.body.member.staff_id], [memberId, accountNumber, staffId]);
     const created = [];
     for (const input of [
       { amount: '10.00', date: '2026-01-05', contribution_mode: 'CASH', momo_network: 'MTN', momo_phone: '0241234567', momo_transaction_id: 'must-be-cleared' },
@@ -51,6 +63,8 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
       assert.equal(result.status, 201, JSON.stringify(result.body));
       created.push(result.body.id);
     }
+    const mismatch = await call('POST', { member_id: memberId, account_number: '2201102099999', amount: '15.00', date: '2026-01-08', contribution_mode: 'CASH' });
+    assert.equal(mismatch.status, 400);
     const [rows] = await connection.execute('SELECT contribution_mode,momo_network,momo_phone,momo_transaction_id FROM contributions WHERE id IN (?,?,?) ORDER BY contribution_date', created);
     assert.deepEqual(rows.map(row => [row.contribution_mode, row.momo_network, row.momo_phone, row.momo_transaction_id]), [
       ['CASH', null, null, null],
@@ -77,6 +91,10 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
     const listed = await call('GET');
     assert.equal(listed.status, 200);
     assert.equal(listed.body.items.filter(item => created.includes(item.id)).length, 3);
+    const refreshedLookup = await call('GET', undefined, `/api/members/by-account/${accountNumber}`);
+    assert.equal(refreshedLookup.status, 200, JSON.stringify(refreshedLookup.body));
+    assert.equal(refreshedLookup.body.contributions.length, 3);
+    assert.equal(refreshedLookup.body.transaction_history.filter(item => item.type === 'contribution').length, 3);
   } finally {
     if(ownerSessionHash)await pool.execute('DELETE FROM `app_sessions` WHERE `session_hash`=?',[ownerSessionHash]).catch(()=>{});
     if (connection) {
@@ -84,6 +102,10 @@ test('contribution API persists cash, MTN and Telecel modes in TiDB', { skip: sk
       await connection.execute('DELETE FROM contribution_record_guards WHERE contribution_id IN (SELECT id FROM contributions WHERE member_id=?)', [memberId]).catch(() => {});
       await connection.execute('DELETE FROM contributions WHERE member_id=?', [memberId]).catch(() => {});
       await connection.execute('DELETE FROM members WHERE id=?', [memberId]).catch(() => {});
+      if (registeredMemberId) {
+        await connection.execute('DELETE FROM `app_users` WHERE `member_id`=?', [registeredMemberId]).catch(() => {});
+        await connection.execute('DELETE FROM `members` WHERE `id`=?', [registeredMemberId]).catch(() => {});
+      }
       connection.release();
     }
     await pool.end();

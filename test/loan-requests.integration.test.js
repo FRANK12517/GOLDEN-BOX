@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const test = require('node:test');
+const { generateAccountNumber } = require('../api/_lib/accounts');
 
 const databaseUrl = process.env.TIDB_TEST_DATABASE_URL;
 const sessionSecret = process.env.TEST_SESSION_SECRET;
@@ -20,7 +21,7 @@ test('loan requests remain pending until the required approvals and then synchro
   function member(name) {
     const memberId = crypto.randomUUID(), userId = crypto.randomUUID();
     const staffId = `it-${token}-${Object.keys(people).length}`;
-    const accountNumber = `9${crypto.randomInt(0, 1_000_000_000_000).toString().padStart(12, '0')}`;
+    const accountNumber = generateAccountNumber();
     people[name] = { memberId, userId, fullName: `${name} ${token}`, staffId, accountNumber };
   }
   for (const name of ['standard', 'admin', 'assistant', 'memberApprover', 'noLoan']) member(name);

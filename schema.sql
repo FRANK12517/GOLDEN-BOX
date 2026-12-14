@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS members (
   PRIMARY KEY (id), UNIQUE KEY uq_members_account_number (account_number),
   UNIQUE KEY uq_members_staff_id (staff_id), UNIQUE KEY uq_members_normalized_name (normalized_name),
   KEY idx_members_name (full_name), KEY idx_members_role_active (role,is_active),
-  CONSTRAINT chk_members_account_digits CHECK (account_number REGEXP '^[0-9]{13}$')
+  CONSTRAINT chk_members_account_format CHECK (account_number REGEXP '^22011020[0-9]{5}$')
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS app_users (
@@ -393,10 +393,9 @@ SET m.role=CASE WHEN u.role IN ('admin','assistant') THEN u.role ELSE 'member' E
 INSERT IGNORE INTO app_settings(setting_key,setting_value) VALUES
  ('theme',CAST('"system"' AS JSON)),
  ('session_pin_hash',CAST('""' AS JSON)),('currency',CAST('"GHS"' AS JSON)),
- ('account_number_next',CAST('"0000000000001"' AS JSON)),
  ('administrator_user_id',CAST('"owner"' AS JSON)),
  ('assistant_administrator_user_id',CAST('null' AS JSON));
-INSERT IGNORE INTO system_counters(counter_key,counter_value) VALUES ('account_number_sequence',1);
+INSERT IGNORE INTO system_counters(counter_key,counter_value) VALUES ('account_number_lock',0);
 
 CREATE TABLE IF NOT EXISTS role_change_audit (
   id VARCHAR(64) NOT NULL,

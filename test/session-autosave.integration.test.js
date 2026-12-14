@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const test = require('node:test');
+const { generateAccountNumber } = require('../api/_lib/accounts');
 
 const databaseUrl = process.env.TIDB_TEST_DATABASE_URL;
 const sessionSecret = process.env.TEST_SESSION_SECRET;
@@ -17,7 +18,7 @@ test('autosave is private per user and idle logout revokes its server session', 
   const token = crypto.randomUUID();
   const people = [0, 1].map(index => {
     const id = crypto.randomUUID();
-    return { id, memberId: crypto.randomUUID(), account: `9${crypto.randomInt(0, 1e12).toString().padStart(12, '0')}`, staff: `auto-${token}-${index}`, name: `Autosave ${token} ${index}` };
+    return { id, memberId: crypto.randomUUID(), account: generateAccountNumber(), staff: `auto-${token}-${index}`, name: `Autosave ${token} ${index}` };
   });
   const output = () => ({ statusCode: 200, headers: {}, setHeader(name, value) { this.headers[name.toLowerCase()] = value; }, end(value) { this.body = value; } });
   const cookies = [];

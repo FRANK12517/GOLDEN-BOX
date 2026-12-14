@@ -36,7 +36,7 @@ test('bootstrap snapshot reads legacy schemas as cash instead of failing', async
   const pool = { async query(sql) {
     queries.push(sql);
     if (sql.startsWith('SHOW COLUMNS FROM `contributions`')) return [[{ Field: 'id' }, { Field: 'member_id' }, { Field: 'amount' }, { Field: 'contribution_date' }, { Field: 'note' }, { Field: 'is_demo' }], []];
-    if (sql.includes('FROM contributions ORDER BY')) return [[{ id: 'legacy-1', mid: 'member-1', amt: '10.00', date: '2026-01-01', note: '', demo: 0, mode: 'CASH', momo_network: null, momo_phone: null, momo_transaction_id: null }], []];
+    if (sql.includes('FROM contributions AS c JOIN members AS m')) return [[{ id: 'legacy-1', mid: 'member-1', amt: '10.00', date: '2026-01-01', note: '', demo: 0, mode: 'CASH', momo_network: null, momo_phone: null, momo_transaction_id: null }], []];
     return [[], []];
   } };
   const snapshot = await handler.snapshot(pool);

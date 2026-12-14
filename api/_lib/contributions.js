@@ -27,14 +27,15 @@ async function contributionMetadataColumns(executor, table = 'contributions') {
 
 const hasContributionMetadata = columns => ['contribution_mode', 'momo_network', 'momo_phone', 'momo_transaction_id'].every(column => columns.has(column));
 
-function contributionSelectFields(columns) {
+function contributionSelectFields(columns, tableAlias = '') {
   const fields = [
     ['contribution_mode', 'mode', "'CASH'"],
     ['momo_network', 'momo_network', 'NULL'],
     ['momo_phone', 'momo_phone', 'NULL'],
     ['momo_transaction_id', 'momo_transaction_id', 'NULL']
   ];
-  return fields.map(([column, alias, fallback]) => `${columns.has(column) ? `\`${column}\`` : fallback} AS \`${alias}\``).join(',');
+  const prefix = tableAlias ? `\`${tableAlias}\`.` : '';
+  return fields.map(([column, alias, fallback]) => `${columns.has(column) ? `${prefix}\`${column}\`` : fallback} AS \`${alias}\``).join(',');
 }
 
 module.exports = { contributionPaymentFields, contributionMetadataColumns, hasContributionMetadata, contributionSelectFields };

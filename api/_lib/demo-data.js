@@ -1,6 +1,7 @@
 'use strict';
 
 const DEMO_BATCH = 'golden-box-demo-v1';
+const { lockAccountAllocator, allocateUniqueAccountNumber } = require('./accounts');
 const PEOPLE = [
   { id: 'demo-member-001', name: 'Ama Mensah', staff: 'GB001', phone: '0244000001', kin: 'Kofi Mensah' },
   { id: 'demo-member-002', name: 'Kwame Owusu', staff: 'GB002', phone: '0244000002', kin: 'Esi Owusu' },
@@ -29,19 +30,8 @@ async function mark(conn, kind, recordId) {
   await conn.execute('INSERT IGNORE INTO `demo_data_records` (`batch_key`,`record_kind`,`record_id`) VALUES (?,?,?)', [DEMO_BATCH, kind, recordId]);
 }
 async function allocateAccount(conn) {
-  await conn.execute("INSERT IGNORE INTO `system_counters` (`counter_key`,`counter_value`) VALUES ('account_number_sequence',1)");
-  const [[counter]] = await conn.execute("SELECT `counter_value` FROM `system_counters` WHERE `counter_key`='account_number_sequence' FOR UPDATE");
-  let sequence = BigInt(counter.counter_value), account;
-  for (;;) {
-    if (sequence > 9999999999999n) throw Object.assign(new Error('The 13-digit account number range is exhausted'), { status: 409 });
-    account = sequence.toString().padStart(13, '0');
-    const [used] = await conn.execute('SELECT `id` FROM `members` WHERE `account_number`=? LIMIT 1', [account]);
-    if (!used.length) break;
-    sequence++;
-  }
-  await conn.execute("UPDATE `system_counters` SET `counter_value`=? WHERE `counter_key`='account_number_sequence'", [(sequence + 1n).toString()]);
-  await conn.execute("INSERT INTO `app_settings` (`setting_key`,`setting_value`) VALUES ('account_number_next',?) ON DUPLICATE KEY UPDATE `setting_value`=VALUES(`setting_value`)", [JSON.stringify((sequence + 1n).toString().padStart(13, '0'))]);
-  return account;
+  await lockAccountAllocator(conn);
+  return allocateUniqueAccountNumber(conn);
 }
 async function demoMember(conn, person, index, result, owner) {
   const [tracked] = await conn.execute("SELECT `record_id` FROM `demo_data_records` WHERE `batch_key`=? AND `record_kind`='member' AND `record_id`=? FOR UPDATE", [DEMO_BATCH, person.id]);

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const test = require('node:test');
+const { generateAccountNumber } = require('../api/_lib/accounts');
 
 const databaseUrl = process.env.TIDB_TEST_DATABASE_URL;
 const sessionSecret = process.env.TEST_SESSION_SECRET;
@@ -14,7 +15,7 @@ test('demo routes require the System Owner, load idempotently and reset only tag
   const handler = require('../api/[...path]');
   const pool = db(), conn = await pool.getConnection(), token = crypto.randomUUID();
   const memberId = crypto.randomUUID(), userId = crypto.randomUUID(), contributionId = crypto.randomUUID();
-  const account = `9${crypto.randomInt(0, 1e12).toString().padStart(12, '0')}`, staff = `demo-test-${token}`;
+  const account = generateAccountNumber(), staff = `demo-test-${token}`;
   const name = `Demo isolation ${token}`;
   const output = () => ({ statusCode: 200, headers: {}, setHeader(key, value) { this.headers[key.toLowerCase()] = value; }, end(body) { this.body = body; } });
   const ownerResponse = output(), memberResponse = output();
