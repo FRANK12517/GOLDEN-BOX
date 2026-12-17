@@ -43,6 +43,8 @@ const { ensureDemoDataSchema, requireSystemOwner, loadDemoData, resetDemoData } 
 const { ACCOUNT_PATTERN, lockAccountAllocator, allocateUniqueAccountNumber, ensureAccountNumberSchema } = require('./_lib/accounts');
 const { buildInsights } = require('./_lib/insights');
 const { ensureMonthlyFinancialSchema, syncMonthlyFinancialSummaries, getMonthlyDashboard } = require('./_lib/monthly-financials');
+const { ensureBufferApprovalSchema } = require('./_lib/buffer-approvals');
+const { cents: bufferCents, money: bufferMoney, bufferByMonth, validateSettlementEntries, rankTopContributors } = require('./_lib/buffer-approval');
 const WRITERS = ['owner', 'admin', 'assistant'];
 const ALL_ROLES = ['owner', 'admin', 'assistant', 'member'];
 const json = (res, status, value) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(JSON.stringify(value)); };
@@ -166,7 +168,7 @@ async function snapshot(p = db()) {
   return {
     members, contribs, loans: loans.map(l => ({ ...l, acct:l.account_number, tranches: tranches.filter(t => t.loan_id === l.id).map(t=>({...t,account_number:l.account_number})), pays: repayments.filter(r => r.loan_id === l.id).map(r=>({...r,account_number:l.account_number})) })),
     loanRequests: loanRequests.map(r => ({...r, approvals: loanRequestApprovals.filter(a => a.request_id === r.id)})),
-    cfg: { half: Number(financial?.half_month_rate_pct ?? 1), full: Number(financial?.full_month_rate_pct ?? 2.5), bt: financial?.buffer_mode ?? 'pct', buf: Number(financial?.buffer_value ?? 10), jan: !!financial?.january_reset_enabled, theme: cfg.theme ?? 'system', pin: '' },
+    cfg: { half: Number(financial?.half_month_rate_pct ?? 1), full: Number(financial?.full_month_rate_pct ?? 2.5), bt: financial?.buffer_mode ?? 'pct', buf: Number(financial?.buffer_value ?? 0), jan: !!financial?.january_reset_enabled, theme: cfg.theme ?? 'system', pin: '' },
     about: { br: 'fk', name: APP_INFO.name, ver: APP_VERSION_LABEL, desc: APP_INFO.description, feat: APP_INFO.features.join('\n') },
     dev: { name: APP_INFO.developerName, title: APP_INFO.developerTitle, org: APP_INFO.developerOrganization, phone: APP_INFO.developerPhone, phone2: APP_INFO.developerPhone2, link: '', ack: APP_INFO.acknowledgements.join('\n'), motto: APP_INFO.motto },
     archive: archives.map(a => ({ id: a.id, label: a.label, at: a.at, by: a.by,
@@ -175,6 +177,43 @@ async function snapshot(p = db()) {
       share: Object.fromEntries(shares.filter(s => s.archive_id === a.id).map(s => [s.member_id, Number(s.amount)])) })),
     trash: deleted.map(t => ({ ...t, rec: parseSetting(t.record_snapshot) })), corrections: corrections.map(x => ({...x,previous_values:parseSetting(x.previous_values),corrected_values:parseSetting(x.corrected_values)}))
   };
+}
+async function bufferMetrics(executor) {
+  const [[settings]] = await executor.execute('SELECT `buffer_mode`,`buffer_value` FROM `financial_settings` WHERE `id`=1');
+  const [periods] = await executor.execute('SELECT DATE_FORMAT(`repayment_date`,\'%Y-%m\') AS `month`,SUM(`interest_portion`) AS `gross_interest` FROM `repayments` WHERE `interest_portion`>0 GROUP BY DATE_FORMAT(`repayment_date`,\'%Y-%m\') ORDER BY `month`');
+  const [[applied]] = await executor.execute('SELECT COALESCE(SUM(`amount`),0) AS `amount` FROM `buffer_ledger`');
+  const calculation = bufferByMonth(periods, settings?.buffer_mode || 'pct', String(settings?.buffer_value ?? '0.00'));
+  const appliedCents = bufferCents(String(applied?.amount || '0.00'));
+  const availableCents = calculation.calculated_cents > appliedCents ? calculation.calculated_cents - appliedCents : 0n;
+  return {
+    mode: settings?.buffer_mode || 'pct', value: String(settings?.buffer_value ?? '0.00'),
+    calculation_base: bufferMoney(calculation.base_cents), calculated_buffer: bufferMoney(calculation.calculated_cents),
+    already_applied: bufferMoney(appliedCents), available_buffer: bufferMoney(availableCents),
+    periods: calculation.periods
+  };
+}
+async function bufferWorkflow(executor) {
+  const metrics = await bufferMetrics(executor);
+  const [[request]] = await executor.execute('SELECT `id`,`requested_by_user_id`,`requested_by_role`,`requested_by_name`,`buffer_mode`,`buffer_value`,`calculation_base`,`buffer_amount`,`status`,`created_at`,`approved_at`,`applied_at`,`rejected_at` FROM `buffer_approval_requests` ORDER BY `created_at` DESC,`id` DESC LIMIT 1');
+  if (!request) return { metrics, latest: null };
+  const [settlement] = await executor.execute('SELECT `recipient_member_id`,`recipient_name`,`account_number`,`amount` FROM `buffer_settlement_items` WHERE `request_id`=? ORDER BY `created_at`,`id`', [request.id]);
+  const [approvers] = await executor.execute('SELECT `rank_num`,`approver_member_id`,`approver_user_id`,`approver_name`,`contribution_total`,`decision`,`decision_at` FROM `buffer_approval_decisions` WHERE `request_id`=? ORDER BY `rank_num`', [request.id]);
+  return { metrics, latest: { ...request, settlement, approvers, approved_count: approvers.filter(x => x.decision === 'APPROVED').length, pending_count: approvers.filter(x => x.decision === 'PENDING').length } };
+}
+async function topBufferContributors(executor) {
+  const [columns] = await executor.execute('SHOW COLUMNS FROM `contributions`');
+  const hasArchiveColumn = columns.some(column => column.Field === 'archived_at');
+  const [members] = await executor.execute('SELECT `id`,`full_name` FROM `members` WHERE `is_active`=1');
+  const [live] = await executor.execute(`SELECT \`member_id\`,SUM(\`amount\`) AS \`amount\` FROM \`contributions\` ${hasArchiveColumn ? 'WHERE `archived_at` IS NULL ' : ''}GROUP BY \`member_id\``);
+  const [archived] = await executor.execute('SELECT `member_id`,SUM(`amount`) AS `amount` FROM `archive_contributions` GROUP BY `member_id`');
+  const ranked = rankTopContributors(members, live, archived, 3).filter(row => row.contribution_total > 0n);
+  if (ranked.length < 3) throw fail(409, 'Buffer approval requires three active registered contributors with positive contributions');
+  const ids = ranked.map(row => row.id), placeholders = ids.map(() => '?').join(',');
+  const [users] = await executor.execute(`SELECT \`id\`,\`member_id\`,\`is_active\` FROM \`app_users\` WHERE \`member_id\` IN (${placeholders}) AND \`is_active\`=1`, ids);
+  const usersByMember = new Map(users.map(row => [row.member_id, row]));
+  const result = ranked.map(row => ({ ...row, user: usersByMember.get(row.id) }));
+  if (result.some(row => !row.user)) throw fail(409, 'Each of the three highest contributors must have an active sign-in account before requesting buffer approval');
+  return result;
 }
 function contributionMigrationRequired() { return fail(503, 'Database update required: apply schema.sql to enable Mobile Money contributions', 'SCHEMA_MIGRATION_REQUIRED'); }
 async function insertContributionRow(executor, record, ignore = false, columns) {
@@ -398,13 +437,14 @@ module.exports = async (req, res) => {
   try {
     const route = routeSegments(req);
     const method = req.method.toUpperCase();
-    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); await ensureAccountNumberSchema(db()); await ensureLeadershipAssignments(); await ensureLoanRequestSchema(db()); await ensureSessionSchema(db()); await ensureDemoDataSchema(db()); await ensureMonthlyFinancialSchema(db()); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
+    if (route[0] === 'health' && method === 'GET') { await db().query('SELECT 1'); await ensureAccountNumberSchema(db()); await ensureLeadershipAssignments(); await ensureLoanRequestSchema(db()); await ensureSessionSchema(db()); await ensureDemoDataSchema(db()); await ensureMonthlyFinancialSchema(db()); await ensureBufferApprovalSchema(db()); return json(res, 200, { ok: true, database: 'golden_box', version: APP_VERSION, app_version: APP_VERSION_LABEL }); }
     await ensureAccountNumberSchema(db());
     await ensureLeadershipAssignments();
     await ensureLoanRequestSchema(db());
     await ensureSessionSchema(db());
     await ensureDemoDataSchema(db());
     await ensureMonthlyFinancialSchema(db());
+    await ensureBufferApprovalSchema(db());
     const user = await currentUser(req);
     if (route[0] === 'auth' && route[1] === 'setup-owner' && method === 'POST') {
       assertSessionConfig();
@@ -469,7 +509,7 @@ module.exports = async (req, res) => {
       if (period === undefined) period = new URL(req.url || '/', 'http://localhost').searchParams.get('month') || undefined;
       return json(res, 200, await getMonthlyDashboard(db(), user, period));
     }
-    if (route[0] === 'bootstrap' && method === 'GET') { roleCheck(user,ALL_ROLES); const data=await snapshot(),assignments=await roleAssignments(db());data.monthlySummary=await getMonthlyDashboard(db(),user);data.members.forEach(member=>{member.role=member.id===assignments.administrator?.member_id?'admin':member.id===assignments.assistantAdministrator?.member_id?'assistant':'member'});if(user.role==='member'){data.members=data.members.filter(x=>x.id===user.member_id);data.contribs=data.contribs.filter(x=>x.mid===user.member_id);data.loans=data.loans.filter(x=>x.mid===user.member_id);data.loanRequests=data.loanRequests.filter(x=>x.requester_member_id===user.member_id||(x.status==='PENDING'&&x.requester_role!=='member'&&x.requester_member_id!==user.member_id));data.archive=data.archive.map(a=>({...a,contribs:a.contribs.filter(x=>x.mid===user.member_id),loans:a.loans.filter(x=>x.mid===user.member_id),share:Object.fromEntries(Object.entries(a.share).filter(([mid])=>mid===user.member_id))}));data.trash=[];data.corrections=[];}else if(!WRITERS.includes(user.role)){data.trash=[];data.corrections=[];}data.roleAssignments=isCurrentAdministrator(user,assignments.administrator?.id)?roleAssignmentPayload(assignments):null; return json(res,200,{user,data}); }
+    if (route[0] === 'bootstrap' && method === 'GET') { roleCheck(user,ALL_ROLES); const data=await snapshot(),assignments=await roleAssignments(db());data.monthlySummary=await getMonthlyDashboard(db(),user);data.bufferWorkflow=await bufferWorkflow(db());if(user.role==='member')delete data.bufferWorkflow.metrics;data.members.forEach(member=>{member.role=member.id===assignments.administrator?.member_id?'admin':member.id===assignments.assistantAdministrator?.member_id?'assistant':'member'});if(user.role==='member'){data.members=data.members.filter(x=>x.id===user.member_id);data.contribs=data.contribs.filter(x=>x.mid===user.member_id);data.loans=data.loans.filter(x=>x.mid===user.member_id);data.loanRequests=data.loanRequests.filter(x=>x.requester_member_id===user.member_id||(x.status==='PENDING'&&x.requester_role!=='member'&&x.requester_member_id!==user.member_id));data.archive=data.archive.map(a=>({...a,contribs:a.contribs.filter(x=>x.mid===user.member_id),loans:a.loans.filter(x=>x.mid===user.member_id),share:Object.fromEntries(Object.entries(a.share).filter(([mid])=>mid===user.member_id))}));data.trash=[];data.corrections=[];}else if(!WRITERS.includes(user.role)){data.trash=[];data.corrections=[];}data.roleAssignments=isCurrentAdministrator(user,assignments.administrator?.id)?roleAssignmentPayload(assignments):null; return json(res,200,{user,data}); }
     if (route[0] === 'members' && route.length === 1 && method === 'POST') { roleCheck(user); const result=await createMember(await body(req),user); return json(res,201,result); }
     if (route[0] === 'members' && route[1] === 'by-staff' && route[2] && method === 'GET') { roleCheck(user,ALL_ROLES);if(user.role==='member'&&user.staff_id!==route[2])throw fail(403,'Members may look up only their own record');const [r]=await db().execute('SELECT id,full_name AS name,staff_id,phone,next_of_kin,account_number,role FROM members WHERE staff_id=? AND is_active=1 LIMIT 1',[route[2]]); return r[0]?json(res,200,r[0]):json(res,404,{error:'Member not found'}); }
     if (route[0] === 'members' && route[1] === 'by-account' && route[2] && method === 'GET') {
@@ -535,6 +575,51 @@ module.exports = async (req, res) => {
     if(route[0]==='loans'&&route[1]&&route[2]==='repayments'&&route[3]&&route[4]==='restore'&&method==='POST'){roleCheck(user,['owner','admin']);return restoreLoanItem(res,user,route[3],'repayment');}
     if(route[0]==='loans'&&route[1]&&route[2]==='tranches'&&route[3]&&method==='DELETE')return deleteLoanItem(res,user,route[1],route[3],'loan_tranche');
     if(route[0]==='loans'&&route[1]&&route[2]==='repayments'&&route[3]&&method==='DELETE')return deleteLoanItem(res,user,route[1],route[3],'repayment');
+    if(route[0]==='buffer'&&route.length===1&&method==='GET'){roleCheck(user,ALL_ROLES);const workflow=await bufferWorkflow(db());if(user.role==='member')delete workflow.metrics;return json(res,200,{bufferWorkflow:workflow});}
+    if(route[0]==='buffer'&&route[1]==='requests'&&route.length===2&&method==='POST'){
+      roleCheck(user,['owner','admin','assistant']);const b=await body(req),c=await db().getConnection(),requestId=id();
+      try{
+        await c.beginTransaction();
+        const [[settings]] = await c.execute('SELECT `buffer_mode`,`buffer_value` FROM `financial_settings` WHERE `id`=1 FOR UPDATE');
+        if(!settings)throw fail(409,'Financial settings are not initialized');
+        const [pending] = await c.execute("SELECT `id` FROM `buffer_approval_requests` WHERE `status`='PENDING_APPROVAL' LIMIT 1 FOR UPDATE");
+        if(pending.length)throw fail(409,'A Buffer Approval Request is already awaiting a decision');
+        const metrics=await bufferMetrics(c),availableCents=bufferCents(metrics.available_buffer);
+        if(availableCents<=0n)throw fail(409,'There is no unapplied GHC buffer available for settlement');
+        const entries=validateSettlementEntries(b.settlement,availableCents),memberIds=entries.filter(x=>x.member_id).map(x=>x.member_id);
+        const registered=new Map();
+        if(memberIds.length){const [members]=await c.execute(`SELECT \`id\`,\`full_name\`,\`account_number\` FROM \`members\` WHERE \`is_active\`=1 AND \`id\` IN (${memberIds.map(()=>'?').join(',')})`,memberIds);for(const member of members)registered.set(member.id,member);if(registered.size!==memberIds.length)throw fail(400,'Choose active registered members for every selected account');}
+        const ranked=await topBufferContributors(c);
+        await c.execute('INSERT INTO `buffer_approval_requests` (`id`,`requested_by_user_id`,`requested_by_role`,`requested_by_name`,`buffer_mode`,`buffer_value`,`calculation_base`,`buffer_amount`) VALUES (?,?,?,?,?,?,?,?)',[requestId,user.id,user.role,user.name,settings.buffer_mode,settings.buffer_value,metrics.calculation_base,metrics.available_buffer]);
+        for(const entry of entries){const member=entry.member_id?registered.get(entry.member_id):null;await c.execute('INSERT INTO `buffer_settlement_items` (`id`,`request_id`,`recipient_member_id`,`recipient_name`,`account_number`,`amount`) VALUES (?,?,?,?,?,?)',[id(),requestId,member?.id||null,member?.full_name||entry.name,member?.account_number||null,entry.amount]);}
+        for(let index=0;index<ranked.length;index++){const approver=ranked[index];await c.execute('INSERT INTO `buffer_approval_decisions` (`id`,`request_id`,`rank_num`,`approver_member_id`,`approver_user_id`,`approver_name`,`contribution_total`) VALUES (?,?,?,?,?,?,?)',[id(),requestId,index+1,approver.id,approver.user.id,approver.full_name,bufferMoney(approver.contribution_total)]);}
+        await c.commit();return json(res,201,{ok:true,...await bufferWorkflow(db())});
+      }catch(error){await c.rollback();throw error}finally{c.release()}
+    }
+    if(route[0]==='buffer'&&route[1]==='requests'&&route[2]&&route[3]==='decision'&&method==='POST'){
+      const requestId=intId(route[2]),b=await body(req),decision=String(b.decision||'').toUpperCase();if(!['APPROVE','REJECT'].includes(decision))throw fail(400,'Decision must be APPROVE or REJECT');
+      const c=await db().getConnection();let result;
+      try{
+        await c.beginTransaction();const [requests]=await c.execute('SELECT `id`,`status`,`buffer_amount`,`calculation_base` FROM `buffer_approval_requests` WHERE `id`=? FOR UPDATE',[requestId]);
+        if(!requests.length)throw fail(404,'Buffer Approval Request not found');const request=requests[0];if(request.status!=='PENDING_APPROVAL')throw fail(409,'This Buffer Approval Request is no longer pending');
+        const [approvals]=await c.execute('SELECT `id`,`decision` FROM `buffer_approval_decisions` WHERE `request_id`=? AND `approver_user_id`=? AND `approver_member_id`=? FOR UPDATE',[requestId,user.id,user.member_id||'']);
+        if(!approvals.length)throw fail(403,'Only one of the three designated top contributors can decide this Buffer Approval Request');
+        if(approvals[0].decision!=='PENDING')throw fail(409,'Your decision has already been recorded');
+        await c.execute('UPDATE `buffer_approval_decisions` SET `decision`=?,`decision_at`=CURRENT_TIMESTAMP WHERE `id`=? AND `decision`=\'PENDING\'',[decision==='APPROVE'?'APPROVED':'REJECTED',approvals[0].id]);
+        if(decision==='REJECT'){
+          await c.execute("UPDATE `buffer_approval_requests` SET `status`='REJECTED',`rejected_at`=CURRENT_TIMESTAMP WHERE `id`=? AND `status`='PENDING_APPROVAL'",[requestId]);
+          result={id:requestId,status:'REJECTED'};
+        }else{
+          const [[count]] = await c.execute("SELECT COUNT(*) AS `approved_count` FROM `buffer_approval_decisions` WHERE `request_id`=? AND `decision`='APPROVED'",[requestId]);
+          if(Number(count.approved_count)===3){
+            await c.execute('INSERT INTO `buffer_ledger` (`id`,`request_id`,`calculation_base`,`amount`) VALUES (?,?,?,?)',[id(),requestId,request.calculation_base,request.buffer_amount]);
+            await c.execute("UPDATE `buffer_approval_requests` SET `status`='APPROVED_APPLIED',`approved_at`=CURRENT_TIMESTAMP,`applied_at`=CURRENT_TIMESTAMP WHERE `id`=? AND `status`='PENDING_APPROVAL'",[requestId]);
+            result={id:requestId,status:'APPROVED_APPLIED',applied:true};
+          }else result={id:requestId,status:'PENDING_APPROVAL',approved_count:Number(count.approved_count),required_approvals:3};
+        }
+        await c.commit();return json(res,200,{...result,...await bufferWorkflow(db())});
+      }catch(error){await c.rollback();throw error}finally{c.release()}
+    }
     if(route[0]==='settings'&&route[1]==='role-assignments'&&method==='GET'){const assignments=await roleAssignments(db());requireCurrentAdministrator(user,assignments.administrator?.id);return json(res,200,{roleAssignments:roleAssignmentPayload(assignments)});}
     if(route[0]==='settings'&&route[1]==='reassign-role'&&method==='POST'){
       const c=await db().getConnection();let result;
@@ -611,7 +696,7 @@ module.exports = async (req, res) => {
         for(const [localMid,value] of Object.entries(a.share||{})){const mid=map.get(String(localMid)),n=Number(value);if(!Number.isFinite(n)||n<0||n>9999999999.99)throw fail(400,'Imported archive shares must be non-negative DECIMAL(12,2) amounts');if(mid)await c.execute('INSERT IGNORE INTO archive_interest_shares(archive_id,member_id,amount) VALUES(?,?,?)',[aid,mid,n.toFixed(2)]);}
         }
         for(const t of data.trash||[]){const rec=t.rec||{},kind={contribs:'contribution',pays:'repayment',tranches:'loan_tranche'}[t.k],mid=map.get(String(rec.mid||data.loans.find(x=>String(x.id)===String(t.pid))?.mid||''));if(!kind||!mid)continue;const lid=loanMap.get(String(t.pid))||null,snap=kind==='contribution'?{amount:legacyAmount(rec.amt),contribution_date:date(rec.date),note:rec.note||'',is_demo:rec.demo?1:0}:kind==='repayment'?{amount:legacyAmount(rec.amt),repayment_date:date(rec.date),is_demo:rec.demo?1:0}:{amount:legacyAmount(rec.amt),start_date:date(rec.date),sequence_no:1,is_demo:rec.demo?1:0},roleMap={'Default administrator':'owner','Administrator':'admin','Assistant administrator':'assistant','Member':'member'};await c.execute('INSERT IGNORE INTO deleted_records(id,record_type,original_record_id,loan_id,member_id,record_snapshot,description,deleted_by_user_id,deleted_by_name,deleted_by_role,deleted_at,restored_at,restored_by_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',[String(t.tid||id()).slice(0,64),kind,String(rec.id||id()).slice(0,64),lid,mid,JSON.stringify(snap),String(t.desc||kind).slice(0,500),user.id,String(t.by||'Imported user').slice(0,160),ALL_ROLES.includes(t.role)?t.role:roleMap[t.role]||'member',t.at&&Date.parse(t.at)?new Date(t.at):new Date(),t.rat&&Date.parse(t.rat)?new Date(t.rat):null,t.rby||null]);}
-        if(data.cfg){const half=Number(data.cfg.half??1),full=Number(data.cfg.full??2.5),buf=Number(data.cfg.buf??10),bt=data.cfg.bt==='amt'?'amt':'pct';if(!Number.isFinite(half)||!Number.isFinite(full)||!Number.isFinite(buf)||half<0||full<0||buf<0||half>9999999999.99||full>9999999999.99||buf>9999999999.99||bt==='pct'&&buf>100)throw fail(400,'Imported rates or buffer are invalid');await c.execute('UPDATE financial_settings SET half_month_rate_pct=?,full_month_rate_pct=?,buffer_mode=?,buffer_value=?,january_reset_enabled=? WHERE id=1',[half.toFixed(2),full.toFixed(2),bt,buf.toFixed(2),data.cfg.jan?1:0]);if(data.cfg.theme!==undefined)await c.execute('INSERT INTO app_settings(setting_key,setting_value,updated_by_user_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value),updated_by_user_id=VALUES(updated_by_user_id)',['theme',JSON.stringify(data.cfg.theme),user.id]);if(data.cfg.pin){const pin=String(data.cfg.pin);if(pin.length>128)throw fail(400,'Imported PIN is too long');await c.execute('INSERT INTO app_settings(setting_key,setting_value,updated_by_user_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value),updated_by_user_id=VALUES(updated_by_user_id)',['session_pin_hash',JSON.stringify(hashPassword(pin)),user.id]);}}
+        if(data.cfg){const half=Number(data.cfg.half??1),full=Number(data.cfg.full??2.5),buf=Number(data.cfg.buf??0),bt=data.cfg.bt==='amt'?'amt':'pct';if(!Number.isFinite(half)||!Number.isFinite(full)||!Number.isFinite(buf)||half<0||full<0||buf<0||half>9999999999.99||full>9999999999.99||buf>9999999999.99||bt==='pct'&&buf>100)throw fail(400,'Imported rates or buffer are invalid');await c.execute('UPDATE financial_settings SET half_month_rate_pct=?,full_month_rate_pct=?,buffer_mode=?,buffer_value=?,january_reset_enabled=? WHERE id=1',[half.toFixed(2),full.toFixed(2),bt,buf.toFixed(2),data.cfg.jan?1:0]);if(data.cfg.theme!==undefined)await c.execute('INSERT INTO app_settings(setting_key,setting_value,updated_by_user_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value),updated_by_user_id=VALUES(updated_by_user_id)',['theme',JSON.stringify(data.cfg.theme),user.id]);if(data.cfg.pin){const pin=String(data.cfg.pin);if(pin.length>128)throw fail(400,'Imported PIN is too long');await c.execute('INSERT INTO app_settings(setting_key,setting_value,updated_by_user_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value),updated_by_user_id=VALUES(updated_by_user_id)',['session_pin_hash',JSON.stringify(hashPassword(pin)),user.id]);}}
         await syncMonthlyFinancialSummaries(c);await c.commit();return json(res,200,{ok:true,imported,skipped_duplicates:true});
       }catch(e){await c.rollback();throw e}finally{c.release()}
     }
